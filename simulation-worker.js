@@ -1,4 +1,5 @@
 // simulation-worker.js
+// V3.20: seeded paths, regime-preserving bootstrap, random crash timing, and annual costs.
 
 self.onmessage = function(e) {
   const {
@@ -22,7 +23,9 @@ self.onmessage = function(e) {
     probabilityBaseAmount = initialAmount,
     totalInvested = initialAmount,
     crashSettings = { enabled: false },
-    conservativeAdjustments = { returnHaircut: 0, volatilityMultiplier: 1 }
+    conservativeAdjustments = { returnHaircut: 0, volatilityMultiplier: 1 },
+    seed = 2026,
+    annualCostRate = 0
   } = e.data;
 
   const numAssets = allocations.length;
@@ -30,27 +33,44 @@ self.onmessage = function(e) {
   const rF = riskFreeRate / 12; // Monthly risk free rate
   const monthlyInflation = Math.pow(1 + inflationRate, 1 / 12) - 1;
   const tradingDaysPerMonth = 21;
+  const bootstrapBlockDays = 63;
   const useBootstrap = model === 'bootstrap' && historicalReturnRows.length > 0;
   const returnHaircut = Math.max(0, Math.min(0.9, conservativeAdjustments.returnHaircut || 0));
   const volatilityMultiplier = Math.max(0.5, Math.min(3, conservativeAdjustments.volatilityMultiplier || 1));
   const crashEnabled = Boolean(crashSettings.enabled && crashSettings.dropPct > 0 && crashSettings.intervalYears > 0);
-  const crashMonthInterval = crashEnabled ? Math.max(1, Math.round(crashSettings.intervalYears * 12)) : 0;
+  const monthlyCrashProbability = crashEnabled
+    ? 1 - Math.pow(1 - Math.min(1, 1 / crashSettings.intervalYears), 1 / 12)
+    : 0;
+  const monthlyCostFactor = Math.pow(1 - Math.max(0, Math.min(0.2, annualCostRate)), 1 / 12);
 
-  function applyCrashShock(returnFactors, monthIndex) {
-    if (!crashEnabled || monthIndex % crashMonthInterval !== 0) return;
+  function createSeededRandom(initialSeed) {
+    let value = initialSeed >>> 0;
+    return function seededRandom() {
+      value += 0x6D2B79F5;
+      let t = value;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const random = createSeededRandom(seed);
+
+  function applyCrashShock(returnFactors, monthsSinceCrash) {
+    if (!crashEnabled || monthsSinceCrash < 12 || random() >= monthlyCrashProbability) return false;
     const dropPct = Math.max(0, Math.min(0.95, crashSettings.dropPct || 0));
     const impacts = Array.isArray(crashSettings.impacts) ? crashSettings.impacts : [];
     for (let i = 0; i < numAssets; i++) {
       const impact = Math.max(0, Math.min(1, Number.isFinite(impacts[i]) ? impacts[i] : 0));
       returnFactors[i] *= Math.max(0.0001, 1 - dropPct * impact);
     }
+    return true;
   }
 
   // Helper: Standard Normal Generator (Box-Muller)
   function randomNormal() {
     let u = 0, v = 0;
-    while (u === 0) u = Math.random();
-    while (v === 0) v = Math.random();
+    while (u === 0) u = random();
+    while (v === 0) v = random();
     return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
   }
 
@@ -86,6 +106,9 @@ self.onmessage = function(e) {
     }
 
     let portfolioValue = initialAmount;
+    let bootstrapBlockStart = -1;
+    let bootstrapBlockOffset = bootstrapBlockDays;
+    let monthsSinceCrash = 12;
 
     // For TWRR and statistical calculations
     const monthlyReturns = new Float64Array(numMonths);
@@ -110,8 +133,13 @@ self.onmessage = function(e) {
         for (let i = 0; i < numAssets; i++) {
           returnFactors[i] = 1.0;
         }
-        const maxStartIndex = Math.max(0, historicalReturnRows.length - tradingDaysPerMonth);
-        const blockStartIndex = Math.floor(Math.random() * (maxStartIndex + 1));
+        if (bootstrapBlockOffset + tradingDaysPerMonth > bootstrapBlockDays) {
+          const maxStartIndex = Math.max(0, historicalReturnRows.length - bootstrapBlockDays);
+          bootstrapBlockStart = Math.floor(random() * (maxStartIndex + 1));
+          bootstrapBlockOffset = 0;
+        }
+        const blockStartIndex = bootstrapBlockStart + bootstrapBlockOffset;
+        bootstrapBlockOffset += tradingDaysPerMonth;
         for (let d = 0; d < tradingDaysPerMonth; d++) {
           const row = historicalReturnRows[blockStartIndex + d] || historicalReturnRows[historicalReturnRows.length - 1];
           for (let i = 0; i < numAssets; i++) {
@@ -144,7 +172,9 @@ self.onmessage = function(e) {
           returnFactors[i] = Math.exp(means[i] + volatilities[i] * Z[i]);
         }
       }
-      applyCrashShock(returnFactors, m);
+      for (let i = 0; i < numAssets; i++) returnFactors[i] *= monthlyCostFactor;
+      if (applyCrashShock(returnFactors, monthsSinceCrash)) monthsSinceCrash = 0;
+      else monthsSinceCrash++;
 
       // 2. Update asset values
       let sumAssetValuesPre = 0;
@@ -400,6 +430,8 @@ self.onmessage = function(e) {
       totalInvested,
       crashSettings,
       conservativeAdjustments,
+      annualCostRate,
+      seed,
       modelUsed: useBootstrap ? 'bootstrap' : 'statistical'
     }
   });

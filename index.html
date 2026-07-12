@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- V3.20: simulation reliability, reproducibility, costs, and Cloudflare proxy support. -->
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
@@ -16,7 +17,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Monte Carlo">
   <!-- Tailwind is avoided as per guidelines; custom stylesheet used -->
-  <link rel="stylesheet" href="styles.css?v=3.1">
+  <link rel="stylesheet" href="styles.css?v=3.20">
   <script>
     if (location.protocol !== 'file:') {
       document.write('<link rel="manifest" href="manifest.webmanifest">');
@@ -49,7 +50,7 @@
         <h1>Monte Carlo Portfolio Simulator</h1>
         <p>과거 데이터 기반 자산별 모수 추출 및 상관관계 반영 다차원 가격 예측 시뮬레이션</p>
         <div class="app-meta">
-          <span>V3.1</span>
+          <span>V3.20</span>
           <span>Designed by KS with Codex</span>
         </div>
       </div>
@@ -132,6 +133,32 @@
             <div class="input-container input-with-suffix">
               <input type="number" id="initialAmount" value="35000" min="100" step="100" required>
               <span class="suffix">$</span>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <div class="label-with-help">
+                <label for="annualCostRate">연간 총비용률</label>
+                <button type="button" class="help-btn" aria-expanded="false" data-help-target="helpAnnualCostRate">?</button>
+              </div>
+              <div id="helpAnnualCostRate" class="help-text">
+                운용보수, 거래비용, 레버리지 금융비용 등 장기 수익에서 차감할 비용의 합계입니다. 세금과 환율은 포함하지 않습니다.
+              </div>
+              <div class="input-container input-with-suffix">
+                <input type="number" id="annualCostRate" value="0.50" min="0" max="20" step="0.05">
+                <span class="suffix">%</span>
+              </div>
+            </div>
+            <div class="form-group">
+              <div class="label-with-help">
+                <label for="simulationSeed">난수 시드</label>
+                <button type="button" class="help-btn" aria-expanded="false" data-help-target="helpSimulationSeed">?</button>
+              </div>
+              <div id="helpSimulationSeed" class="help-text">
+                같은 입력과 같은 시드를 사용하면 같은 결과가 나옵니다. 다른 시나리오 묶음을 보려면 값을 바꾸세요.
+              </div>
+              <input type="text" id="simulationSeed" value="KS2026" maxlength="40">
             </div>
           </div>
 
@@ -256,7 +283,7 @@
               <button type="button" class="help-btn" aria-expanded="false" data-help-target="helpCrashModel">?</button>
             </div>
             <div id="helpCrashModel" class="help-text">
-              설정한 주기마다 기준 티커에 지정한 하락률을 한 번 적용합니다. 다른 자산은 1단계에서 계산한 상관계수만큼 충격을 일부 반영합니다. 예를 들어 QQQ -35%를 7년마다로 설정하면, 7년·14년 시점에 QQQ 충격과 관련 자산의 동반 하락을 넣어 과하게 낙관적인 장기 결과를 줄일 수 있습니다.
+              설정한 주기를 평균 발생 간격으로 사용해 폭락 시점을 경로마다 무작위로 적용합니다. 다른 자산은 1단계에서 계산한 상관계수만큼 충격을 일부 반영합니다. Bootstrap에는 과거 폭락이 이미 포함될 수 있으므로 중복 반영 가능성을 고려하세요.
             </div>
             <select id="crashEnabled">
               <option value="no" selected>반영 안 함</option>
@@ -578,6 +605,6 @@
   </div>
 
   <!-- Javascript Logic -->
-  <script src="app.js?v=3.1"></script>
+  <script src="app.js?v=3.20"></script>
 </body>
 </html>

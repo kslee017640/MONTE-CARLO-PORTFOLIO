@@ -1,4 +1,5 @@
 // app.js
+// V3.20: simulation reliability, reproducibility, cost, and deployment improvements.
 
 // Default portfolio assets & weights requested by the user
 const DEFAULT_PORTFOLIO = [
@@ -56,6 +57,8 @@ const elements = {
   percentileIntervals: document.getElementById('percentileIntervals'),
   simRunsCount: document.getElementById('simRunsCount'),
   simulationModel: document.getElementById('simulationModel'),
+  simulationSeed: document.getElementById('simulationSeed'),
+  annualCostRate: document.getElementById('annualCostRate'),
   crashEnabled: document.getElementById('crashEnabled'),
   crashTicker: document.getElementById('crashTicker'),
   crashIntervalYears: document.getElementById('crashIntervalYears'),
@@ -644,6 +647,7 @@ async function fetchTickerHistoricalDataFromStooq(ticker, period, requestedYears
   const stooqSymbol = getStooqSymbol(ticker);
   const targetUrl = `https://stooq.com/q/d/l/?s=${encodeURIComponent(stooqSymbol)}&i=d`;
   const loaders = [
+    () => `/api/market-data?provider=stooq&ticker=${encodeURIComponent(ticker)}`,
     url => url,
     url => `https://corsproxy.io/?${encodeURIComponent(url)}`,
     url => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`
@@ -711,6 +715,7 @@ async function fetchTickerHistoricalData(ticker, period) {
   }
   
   const proxies = [
+    () => `/api/market-data?provider=yahoo&ticker=${encodeURIComponent(apiTicker)}&range=${encodeURIComponent(requestRange)}`,
     url => `https://corsproxy.io/?${encodeURIComponent(url)}`,
     url => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`
   ];
@@ -902,14 +907,8 @@ function alignDatesAndPrices() {
     commonDates = commonDates.filter(d => tickerDates.has(d));
   }
   
-  if (commonDates.length < 10) {
-    // If intersection is too small, fall back to union with forward-filling
-    console.warn("Intersection of dates too small. Using union calendar with forward-fill.");
-    const allDatesSet = new Set();
-    tickers.forEach(t => {
-      state.historicalPrices[t].dates.forEach(d => allDatesSet.add(d));
-    });
-    commonDates = Array.from(allDatesSet).sort();
+  if (commonDates.length < 30) {
+    throw new Error('종목 간 공통 거래일이 30일 미만입니다. 분석기간이나 티커 구성을 조정해주세요.');
   }
   
   state.alignedDates = commonDates;
@@ -927,17 +926,9 @@ function alignDatesAndPrices() {
     }
     
     const alignedPricesArr = new Float64Array(commonDates.length);
-    let lastPrice = origPrices[0];
-    
-    // Forward fill missing prices
     for (let i = 0; i < commonDates.length; i++) {
       const d = commonDates[i];
-      if (dateMap[d] !== undefined) {
-        alignedPricesArr[i] = dateMap[d];
-        lastPrice = dateMap[d];
-      } else {
-        alignedPricesArr[i] = lastPrice;
-      }
+      alignedPricesArr[i] = dateMap[d];
     }
     
     state.alignedPrices[ticker] = alignedPricesArr;
@@ -1051,15 +1042,36 @@ function calculateStatistics() {
   });
 }
 
-function randomNormal() {
+function hashSeed(value) {
+  let hash = 2166136261;
+  const text = String(value || 'KS2026');
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function createSeededRandom(seed) {
+  let value = seed >>> 0;
+  return function seededRandom() {
+    value += 0x6D2B79F5;
+    let t = value;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randomNormal(random = Math.random) {
   let u = 0;
   let v = 0;
-  while (u === 0) u = Math.random();
-  while (v === 0) v = Math.random();
+  while (u === 0) u = random();
+  while (v === 0) v = random();
   return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
 }
 
-function calculatePathMetrics(values, years) {
+function calculatePathMetrics(values, years, periodsPerYear) {
   if (!values || values.length < 2 || years <= 0) return { cagr: 0, volatility: 0, maxDrawdown: 0 };
 
   const returns = [];
@@ -1083,24 +1095,84 @@ function calculatePathMetrics(values, years) {
     ? returns.reduce((sum, value) => sum + Math.pow(value - mean, 2), 0) / (returns.length - 1)
     : 0;
 
-  return { cagr, volatility: Math.sqrt(variance) * Math.sqrt(252), maxDrawdown };
+  return { cagr, volatility: Math.sqrt(variance) * Math.sqrt(periodsPerYear), maxDrawdown };
 }
 
-function getHistoricalPortfolioMetrics() {
-  if (state.historicalReturnRows.length < 30 || state.alignedDates.length < 2) return null;
+function shouldRebalance(periodIndex, frequency, periodsPerYear) {
+  if (frequency === 'none') return false;
+  const interval = frequency === 'monthly'
+    ? Math.max(1, Math.round(periodsPerYear / 12))
+    : frequency === 'quarterly'
+      ? Math.max(1, Math.round(periodsPerYear / 4))
+      : periodsPerYear;
+  return periodIndex % interval === 0;
+}
+
+function getHistoricalPortfolioMetrics(returnRows = state.historicalReturnRows) {
+  if (returnRows.length < 30) return null;
 
   const allocations = state.portfolio.map(asset => asset.allocation / 100);
+  const assetValues = Float64Array.from(allocations);
   const values = [1];
-  let value = 1;
+  const rebalanceFrequency = elements.rebalanceFreq.value;
 
-  state.historicalReturnRows.forEach(row => {
-    const portfolioReturn = row.reduce((sum, assetReturn, index) => sum + allocations[index] * (assetReturn || 0), 0);
-    value *= Math.max(0.0001, 1 + portfolioReturn);
+  returnRows.forEach((row, rowIndex) => {
+    let value = 0;
+    for (let i = 0; i < assetValues.length; i++) {
+      assetValues[i] *= Math.max(0.0001, 1 + (row[i] || 0));
+      value += assetValues[i];
+    }
+    if (shouldRebalance(rowIndex + 1, rebalanceFrequency, 252) && value > 0) {
+      for (let i = 0; i < assetValues.length; i++) assetValues[i] = value * allocations[i];
+    }
     values.push(value);
   });
 
-  const years = (new Date(state.alignedDates[state.alignedDates.length - 1]) - new Date(state.alignedDates[0])) / (1000 * 60 * 60 * 24 * 365.25);
-  return { ...calculatePathMetrics(values, years), years };
+  const years = returnRows.length / 252;
+  return { ...calculatePathMetrics(values, years, 252), years };
+}
+
+function buildCalibrationInputs(returnRows) {
+  const numAssets = state.portfolio.length;
+  const means = new Float64Array(numAssets);
+  const volatilities = new Float64Array(numAssets);
+  const logRows = returnRows.map(row => row.map(value => Math.log(Math.max(0.0001, 1 + (value || 0)))));
+
+  for (let i = 0; i < numAssets; i++) {
+    const series = logRows.map(row => row[i]);
+    const mean = series.reduce((sum, value) => sum + value, 0) / Math.max(1, series.length);
+    const variance = series.length > 1
+      ? series.reduce((sum, value) => sum + Math.pow(value - mean, 2), 0) / (series.length - 1)
+      : 0;
+    means[i] = mean * 21;
+    volatilities[i] = Math.sqrt(variance) * Math.sqrt(21);
+  }
+
+  const correlation = Array.from({ length: numAssets }, () => new Float64Array(numAssets));
+  for (let i = 0; i < numAssets; i++) {
+    for (let j = 0; j < numAssets; j++) {
+      if (i === j) {
+        correlation[i][j] = 1;
+        continue;
+      }
+      let covariance = 0;
+      let varianceI = 0;
+      let varianceJ = 0;
+      const meanI = means[i] / 21;
+      const meanJ = means[j] / 21;
+      for (const row of logRows) {
+        const diffI = row[i] - meanI;
+        const diffJ = row[j] - meanJ;
+        covariance += diffI * diffJ;
+        varianceI += diffI * diffI;
+        varianceJ += diffJ * diffJ;
+      }
+      correlation[i][j] = varianceI > 0 && varianceJ > 0
+        ? covariance / Math.sqrt(varianceI * varianceJ)
+        : 0;
+    }
+  }
+  return { means, volatilities, correlation };
 }
 
 function getPercentileFromArray(values, percentile) {
@@ -1113,27 +1185,28 @@ function getPercentileFromArray(values, percentile) {
   return sorted[lower] * (1 - weight) + sorted[upper] * weight;
 }
 
-function simulateHistoricalCalibrationPaths(model, years, numPaths = 300) {
+function simulateHistoricalCalibrationPaths(model, years, numPaths = 500, sourceRows = state.historicalReturnRows, calibrationInputs = null) {
   const allocations = state.portfolio.map(asset => asset.allocation / 100);
   const numAssets = allocations.length;
   const numMonths = Math.max(1, Math.round(years * 12));
   const tradingDaysPerMonth = 21;
-  const useBootstrap = model === 'bootstrap' && state.historicalReturnRows.length >= tradingDaysPerMonth;
-  const means = [];
-  const volatilities = [];
+  const bootstrapBlockDays = 63;
+  const random = createSeededRandom(hashSeed(`${elements.simulationSeed?.value || 'KS2026'}:calibration:${model}`));
+  const useBootstrap = model === 'bootstrap' && sourceRows.length >= tradingDaysPerMonth;
+  const means = calibrationInputs ? Array.from(calibrationInputs.means) : [];
+  const volatilities = calibrationInputs ? Array.from(calibrationInputs.volatilities) : [];
 
-  state.portfolio.forEach(asset => {
-    const params = state.calibratedParams[asset.ticker];
-    const safeCagr = Math.max(-0.95, params?.cagr || 0);
-    means.push(Math.log(1 + safeCagr) / 12);
-    volatilities.push((params?.volatility || 0) / Math.sqrt(12));
-  });
-
-  let L = getCholeskyFactor(state.correlationMatrix);
-  if (!L) {
-    L = Array.from({ length: numAssets }, () => new Float64Array(numAssets));
-    for (let i = 0; i < numAssets; i++) L[i][i] = 1;
+  if (!calibrationInputs) {
+    state.portfolio.forEach(asset => {
+      const params = state.calibratedParams[asset.ticker];
+      const safeCagr = Math.max(-0.95, params?.cagr || 0);
+      means.push(Math.log(1 + safeCagr) / 12);
+      volatilities.push((params?.volatility || 0) / Math.sqrt(12));
+    });
   }
+
+  const stableCorrelation = getStableCholeskyFactor(calibrationInputs?.correlation || state.correlationMatrix);
+  const L = stableCorrelation.factor;
 
   const cagrValues = [];
   const volatilityValues = [];
@@ -1141,23 +1214,30 @@ function simulateHistoricalCalibrationPaths(model, years, numPaths = 300) {
 
   for (let path = 0; path < numPaths; path++) {
     const values = [1];
-    let value = 1;
+    const assetValues = Float64Array.from(allocations);
+    let bootstrapBlockStart = -1;
+    let bootstrapBlockOffset = bootstrapBlockDays;
 
     for (let m = 0; m < numMonths; m++) {
       const returnFactors = new Float64Array(numAssets);
       if (useBootstrap) {
-        const maxStart = Math.max(0, state.historicalReturnRows.length - tradingDaysPerMonth);
-        const start = Math.floor(Math.random() * (maxStart + 1));
+        if (bootstrapBlockOffset + tradingDaysPerMonth > bootstrapBlockDays) {
+          const maxStart = Math.max(0, sourceRows.length - bootstrapBlockDays);
+          bootstrapBlockStart = Math.floor(random() * (maxStart + 1));
+          bootstrapBlockOffset = 0;
+        }
+        const start = bootstrapBlockStart + bootstrapBlockOffset;
+        bootstrapBlockOffset += tradingDaysPerMonth;
         for (let i = 0; i < numAssets; i++) returnFactors[i] = 1;
         for (let d = 0; d < tradingDaysPerMonth; d++) {
-          const row = state.historicalReturnRows[start + d] || state.historicalReturnRows[state.historicalReturnRows.length - 1];
+          const row = sourceRows[start + d] || sourceRows[sourceRows.length - 1];
           for (let i = 0; i < numAssets; i++) {
             returnFactors[i] *= Math.max(0.0001, 1 + (row[i] || 0));
           }
         }
       } else {
         const randNormalVec = new Float64Array(numAssets);
-        for (let i = 0; i < numAssets; i++) randNormalVec[i] = randomNormal();
+        for (let i = 0; i < numAssets; i++) randNormalVec[i] = randomNormal(random);
         for (let i = 0; i < numAssets; i++) {
           let z = 0;
           for (let j = 0; j <= i; j++) z += L[i][j] * randNormalVec[j];
@@ -1165,12 +1245,18 @@ function simulateHistoricalCalibrationPaths(model, years, numPaths = 300) {
         }
       }
 
-      const portfolioFactor = returnFactors.reduce((sum, factor, index) => sum + allocations[index] * factor, 0);
-      value *= Math.max(0.0001, portfolioFactor);
+      let value = 0;
+      for (let i = 0; i < numAssets; i++) {
+        assetValues[i] *= Math.max(0.0001, returnFactors[i]);
+        value += assetValues[i];
+      }
+      if (shouldRebalance(m + 1, elements.rebalanceFreq.value, 12) && value > 0) {
+        for (let i = 0; i < numAssets; i++) assetValues[i] = value * allocations[i];
+      }
       values.push(value);
     }
 
-    const metrics = calculatePathMetrics(values, years);
+    const metrics = calculatePathMetrics(values, years, 12);
     cagrValues.push(metrics.cagr);
     volatilityValues.push(metrics.volatility);
     drawdownValues.push(metrics.maxDrawdown);
@@ -1204,11 +1290,16 @@ function recommendConservativeAdjustments(actual, simulated) {
 function calibrateModelToHistoricalPeriod() {
   if (!elements.modelCalibrationPanel || state.historicalReturnRows.length < 30) return;
 
-  const actual = getHistoricalPortfolioMetrics();
+  const canHoldOut = state.historicalReturnRows.length >= 252;
+  const splitIndex = canHoldOut ? Math.floor(state.historicalReturnRows.length * 0.7) : state.historicalReturnRows.length;
+  const trainingRows = state.historicalReturnRows.slice(0, splitIndex);
+  const validationRows = canHoldOut ? state.historicalReturnRows.slice(splitIndex) : state.historicalReturnRows;
+  const actual = getHistoricalPortfolioMetrics(validationRows);
   if (!actual) return;
 
   const model = elements.simulationModel.value;
-  const simulated = simulateHistoricalCalibrationPaths(model, actual.years);
+  const calibrationInputs = buildCalibrationInputs(trainingRows);
+  const simulated = simulateHistoricalCalibrationPaths(model, actual.years, 500, trainingRows, calibrationInputs);
   const recommended = recommendConservativeAdjustments(actual, simulated);
 
   elements.returnHaircut.value = Math.round(recommended.returnHaircut * 100 / 5) * 5;
@@ -1216,8 +1307,8 @@ function calibrateModelToHistoricalPeriod() {
 
   const modelName = model === 'bootstrap' ? '역사적 복원 추출' : '통계 기반 GBM';
   elements.modelCalibrationSummary.innerHTML = `
-    <strong>${modelName}</strong>을 과거 ${actual.years.toFixed(1)}년 구간에 먼저 돌려본 뒤,
-    실제 과거 포트폴리오와 중앙값을 비교해 보수 보정값을 자동 적용했습니다.
+    <strong>${modelName}</strong>을 과거 자료의 앞 ${canHoldOut ? '70%' : '전체'}로 구성하고,
+    ${canHoldOut ? `뒤 30%(${actual.years.toFixed(1)}년)` : `${actual.years.toFixed(1)}년 전체 구간`}의 실제 포트폴리오와 비교해 보수 보정값을 적용했습니다.
   `;
 
   const statItems = [
@@ -1459,8 +1550,7 @@ function getCholeskyFactor(matrix) {
       if (i === j) {
         const val = regMatrix[i][i] - sum;
         if (val <= 0) {
-          console.warn("Cholesky failed due to non-positive definite matrix. Using independent assets.");
-          return null; // indicates failure, fallback to Independent returns
+          return null;
         }
         L[i][j] = Math.sqrt(val);
       } else {
@@ -1469,6 +1559,24 @@ function getCholeskyFactor(matrix) {
     }
   }
   return L;
+}
+
+function getStableCholeskyFactor(matrix) {
+  const n = matrix.length;
+  for (let attempt = 0; attempt <= 20; attempt++) {
+    const shrinkage = attempt / 20;
+    const candidate = Array.from({ length: n }, (_, i) => {
+      const row = new Float64Array(n);
+      for (let j = 0; j < n; j++) {
+        const source = Number.isFinite(matrix[i]?.[j]) ? matrix[i][j] : 0;
+        row[j] = i === j ? 1 : source * (1 - shrinkage);
+      }
+      return row;
+    });
+    const factor = getCholeskyFactor(candidate);
+    if (factor) return { factor, shrinkage };
+  }
+  throw new Error('상관행렬을 안정화할 수 없습니다. 1단계 데이터를 다시 추출해주세요.');
 }
 
 function calculateTotalInvested() {
@@ -1571,12 +1679,18 @@ function runMonteCarlo() {
   });
   
   // Calculate Cholesky Decomposition Matrix L
-  let L = getCholeskyFactor(state.correlationMatrix);
-  if (!L) {
-    // If Cholesky factor fails, use Identity matrix (independent assets correlation = 0)
-    const n = allocations.length;
-    L = Array.from({ length: n }, () => new Float64Array(n));
-    for (let i = 0; i < n; i++) L[i][i] = 1.0;
+  let stableCorrelation;
+  try {
+    stableCorrelation = getStableCholeskyFactor(state.correlationMatrix);
+  } catch (error) {
+    showLoading(false);
+    elements.statusDot.className = 'status-dot error';
+    elements.statusText.innerText = error.message;
+    return;
+  }
+  const L = stableCorrelation.factor;
+  if (stableCorrelation.shrinkage > 0) {
+    elements.statusText.innerText = `상관행렬을 ${(stableCorrelation.shrinkage * 100).toFixed(0)}% 안정화해 시뮬레이션합니다.`;
   }
   
   // Terminate active worker if exists
@@ -1609,7 +1723,9 @@ function runMonteCarlo() {
     probabilityBaseAmount: totalInvestedVal,
     totalInvested: totalInvestedVal,
     crashSettings,
-    conservativeAdjustments
+    conservativeAdjustments,
+    seed: hashSeed(elements.simulationSeed?.value || 'KS2026'),
+    annualCostRate: Math.max(0, Math.min(0.2, (parseFloat(elements.annualCostRate?.value) || 0) / 100))
   });
   
   // Handle worker messages
@@ -1650,6 +1766,9 @@ function displaySimulationResults() {
   const totalInvested = results.totalInvested || calculateTotalInvested();
   const crashSettings = results.crashSettings || buildCrashSettings();
   const conservativeAdjustments = results.conservativeAdjustments || getConservativeAdjustments();
+  const annualCostRate = Number.isFinite(results.annualCostRate)
+    ? results.annualCostRate
+    : Math.max(0, (parseFloat(elements.annualCostRate?.value) || 0) / 100);
   
   // Update description text
   let cashflowText = "현금 흐름 없음";
@@ -1660,7 +1779,7 @@ function displaySimulationResults() {
   }
 
   const crashText = crashSettings.enabled
-    ? `${crashSettings.ticker.replace('-USD', '')} ${Math.round(crashSettings.dropPct * 100)}% 폭락 / ${crashSettings.intervalYears}년마다`
+    ? `${crashSettings.ticker.replace('-USD', '')} ${Math.round(crashSettings.dropPct * 100)}% 폭락 / 평균 ${crashSettings.intervalYears}년마다`
     : '반영 안 함';
   
   elements.resultsDescriptionText.innerHTML = `
@@ -1668,6 +1787,7 @@ function displaySimulationResults() {
     총투자금: <strong>${fmtCurrWithKrw(totalInvested)}</strong> |
     현금흐름: <strong>${cashflowText}</strong> | 
     폭락장: <strong>${crashText}</strong> |
+    연간비용: <strong>${(annualCostRate * 100).toFixed(2)}%</strong> |
     보수보정: <strong>수익 ${Math.round(conservativeAdjustments.returnHaircut * 100)}% 할인 / 변동성 ${conservativeAdjustments.volatilityMultiplier.toFixed(2)}x</strong> |
     예측 시나리오: <strong>${numPaths.toLocaleString()}개 조합</strong>
   `;
@@ -1810,79 +1930,6 @@ function renderSummaryTable() {
     });
     
     elements.summaryTableBody.appendChild(row);
-  });
-}
-
-// Render final balance probability targets
-function renderProbabilities() {
-  const results = state.simulationResults;
-  const initialVal = parseFloat(elements.initialAmount.value);
-  const finalNominals = Object.values(results.percentileTrajectoriesNominal).map(arr => arr[arr.length - 1]);
-  
-  // Target multipliers
-  const milestones = [
-    { label: "원금 이상 보존 (1.0x)", target: initialVal },
-    { label: "원금의 1.5배 돌파 (1.5x)", target: initialVal * 1.5 },
-    { label: "원금의 2.0배 돌파 (2.0x)", target: initialVal * 2.0 },
-    { label: "원금의 3.0배 돌파 (3.0x)", target: initialVal * 3.0 },
-    { label: "원금의 5.0배 돌파 (5.0x)", target: initialVal * 5.0 },
-    { label: "포트폴리오 고갈 실패 (0$ 도달)", target: 0.1 }
-  ];
-  
-  elements.probabilitiesContainer.innerHTML = '';
-  
-  // Calculate success probability using sorted raw values
-  // We can approximate from percentiles or pass them from worker.
-  // Actually, to get highly accurate probabilities, we can calculate them in the worker,
-  // or do a quick estimate here. To keep it accurate, let's estimate from summaryPercentiles.
-  // Wait! A robust way is to query where the target falls in our final balances.
-  // We can estimate the probability by finding the rank of target in the 9 tracked percentiles [5, 10, 15, 20, 25, 50, 75, 90, 95]
-  // Let's write an interpolation function:
-  const percentiles = [5, 10, 15, 20, 25, 50, 75, 90, 95];
-  const finalBalances = percentiles.map(p => results.summaryPercentiles.finalBalanceNominal[p]);
-  
-  milestones.forEach(m => {
-    let prob = 0;
-    if (m.target === 0.1) {
-      // probability of bankruptcy (balance <= 0)
-      const pZero = results.summaryPercentiles.finalBalanceNominal[5];
-      prob = pZero <= 0 ? 5 : 0; // rough check (under 5th percentile)
-    } else {
-      // Find probability that final balance is >= target
-      // Linear interpolation between percentile points
-      if (m.target < finalBalances[0]) {
-        prob = 98; // greater than 95% probability
-      } else if (m.target > finalBalances[finalBalances.length - 1]) {
-        prob = 2;  // less than 5% probability
-      } else {
-        // Interpolate
-        for (let i = 0; i < finalBalances.length - 1; i++) {
-          if (m.target >= finalBalances[i] && m.target <= finalBalances[i+1]) {
-            const lowP = percentiles[i];
-            const highP = percentiles[i+1];
-            const lowVal = finalBalances[i];
-            const highVal = finalBalances[i+1];
-            const weight = (m.target - lowVal) / (highVal - lowVal);
-            const targetP = lowP + weight * (highP - lowP);
-            prob = 100 - targetP; // probability of being >= target
-            break;
-          }
-        }
-      }
-    }
-    
-    // Render progress bar
-    const bar = document.createElement('div');
-    bar.innerHTML = `
-      <div style="display:flex; justify-content:space-between; margin-bottom:0.2rem;">
-        <span>${m.label}</span>
-        <strong>${prob.toFixed(1)}%</strong>
-      </div>
-      <div class="allocation-progress-wrapper" style="height:6px; margin:0;">
-        <div class="allocation-progress-fill" style="width:${prob}%; background: var(--accent-cyan);"></div>
-      </div>
-    `;
-    elements.probabilitiesContainer.appendChild(bar);
   });
 }
 
