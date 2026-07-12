@@ -1128,6 +1128,21 @@ tr:hover td {
   color: #fff;
 }
 
+.text-action-btn {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.text-action-btn:hover {
+  text-decoration: underline;
+}
+
 /* Manual Data Input Modal or Section */
 .manual-data-editor {
   display: none;

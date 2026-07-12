@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- V3.20: simulation reliability, reproducibility, costs, and Cloudflare proxy support. -->
+<!-- V3.30: consistent result snapshots, percentile controls, withdrawal metrics, and backup restore. -->
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Monte Carlo">
   <!-- Tailwind is avoided as per guidelines; custom stylesheet used -->
-  <link rel="stylesheet" href="styles.css?v=3.20">
+  <link rel="stylesheet" href="styles.css?v=3.30">
   <script>
     if (location.protocol !== 'file:') {
       document.write('<link rel="manifest" href="manifest.webmanifest">');
@@ -26,7 +26,7 @@
   <link rel="icon" type="image/svg+xml" href="app-icon.svg">
   <link rel="apple-touch-icon" href="app-icon-180.png">
   <!-- Chart.js CDN -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <!-- TradingView Lightweight Charts for Candlestick visualization (v4.2.0 pinned - v5 broke addCandlestickSeries API) -->
   <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 </head>
@@ -50,7 +50,7 @@
         <h1>Monte Carlo Portfolio Simulator</h1>
         <p>과거 데이터 기반 자산별 모수 추출 및 상관관계 반영 다차원 가격 예측 시뮬레이션</p>
         <div class="app-meta">
-          <span>V3.20</span>
+          <span>V3.30</span>
           <span>Designed by KS with Codex</span>
         </div>
       </div>
@@ -139,11 +139,11 @@
           <div class="form-row">
             <div class="form-group">
               <div class="label-with-help">
-                <label for="annualCostRate">연간 총비용률</label>
+                <label for="annualCostRate">포트폴리오 평균 연간비용률</label>
                 <button type="button" class="help-btn" aria-expanded="false" data-help-target="helpAnnualCostRate">?</button>
               </div>
               <div id="helpAnnualCostRate" class="help-text">
-                운용보수, 거래비용, 레버리지 금융비용 등 장기 수익에서 차감할 비용의 합계입니다. 세금과 환율은 포함하지 않습니다.
+                포트폴리오 전체에 동일하게 적용하는 평균 비용률입니다. 운용보수, 거래비용, 레버리지 금융비용 등을 합산해 입력하며 세금과 환율은 포함하지 않습니다.
               </div>
               <div class="input-container input-with-suffix">
                 <input type="number" id="annualCostRate" value="0.50" min="0" max="20" step="0.05">
@@ -462,7 +462,7 @@
               <button type="button" class="help-btn" aria-expanded="false" data-help-target="helpBacktestCalibration">?</button>
               <div id="helpBacktestCalibration" class="help-popover">
                 <strong>과거기간 보정 방식</strong>
-                <span>1단계의 과거 차트 분석기간만큼 같은 포트폴리오로 몬테카를로를 먼저 돌립니다. 실제 과거 포트폴리오의 CAGR, 변동성, 최대낙폭과 시뮬레이션 중앙값을 비교해서 기대수익 할인율과 변동성 배율을 자동 추천합니다.</span>
+                <span>과거 자료의 앞 70%로 모델을 구성하고 뒤 30%를 검증 구간으로 사용합니다. 검증 구간의 실제 CAGR, 변동성, 최대낙폭과 시뮬레이션 중앙값을 비교해 기대수익 할인율과 변동성 배율을 자동 추천합니다.</span>
                 <span>과거 하나의 경로에 너무 맞추면 과최적화가 될 수 있어, 완전 일치가 아니라 과도한 낙관을 줄이는 방향으로만 보정합니다.</span>
               </div>
             </div>
@@ -489,6 +489,8 @@
             <div class="results-header-actions">
               <a href="#" id="btnDownloadCSV" onclick="event.preventDefault();">Excel(CSV) 저장</a>
               <a href="#" id="btnDownloadJSON" onclick="event.preventDefault();">결과 파일 백업</a>
+              <button type="button" id="btnImportJSON" class="text-action-btn">결과 파일 불러오기</button>
+              <input type="file" id="inputImportJSON" accept="application/json,.json" hidden>
             </div>
           </div>
 
@@ -497,7 +499,7 @@
             <!-- Line Chart Area -->
             <div style="display: flex; flex-direction: column;">
               <h3 style="font-size: 0.95rem; font-family: var(--font-display); font-weight: 700; color: var(--color-text-secondary); margin-bottom: 0.75rem;">
-                시뮬레이션 기간별 자산 누적 가치 추이 (Percentile Paths)
+                시뮬레이션 연도별 자산가치 백분위 경계 (Percentile Boundaries)
               </h3>
               <div class="chart-scroll-frame">
                 <div class="chart-y-axis-fixed">
@@ -605,6 +607,6 @@
   </div>
 
   <!-- Javascript Logic -->
-  <script src="app.js?v=3.20"></script>
+  <script src="app.js?v=3.30"></script>
 </body>
 </html>

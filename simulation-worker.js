@@ -1,5 +1,5 @@
 // simulation-worker.js
-// V3.20: seeded paths, regime-preserving bootstrap, random crash timing, and annual costs.
+// V3.30: consistent settings snapshots and validated withdrawal metrics.
 
 self.onmessage = function(e) {
   const {
@@ -25,7 +25,8 @@ self.onmessage = function(e) {
     crashSettings = { enabled: false },
     conservativeAdjustments = { returnHaircut: 0, volatilityMultiplier: 1 },
     seed = 2026,
-    annualCostRate = 0
+    annualCostRate = 0,
+    settings = null
   } = e.data;
 
   const numAssets = allocations.length;
@@ -124,6 +125,7 @@ self.onmessage = function(e) {
     // For SWR & PWR closed-form calculation
     let x_t = 1.0;
     let y_t = 0.0;
+    let safeWithdrawalRate = Infinity;
 
     // Simulate month-by-month
     for (let m = 1; m <= numMonths; m++) {
@@ -203,11 +205,12 @@ self.onmessage = function(e) {
       // Update SWR/PWR factors from market returns only. This remains meaningful even
       // when the scenario also has contributions, because it answers "what withdrawal
       // rate would this return path have supported?"
-      const prev_x_t = x_t;
-      const prev_y_t = y_t;
-      x_t = prev_x_t * (1 + portfolioReturn);
+      x_t *= (1 + portfolioReturn);
       const inflationFactor = inflationAdjusted ? Math.pow(1 + monthlyInflation, m - 1) : 1.0;
-      y_t = (prev_y_t - inflationFactor) * (1 + portfolioReturn);
+      y_t = y_t * (1 + portfolioReturn) - inflationFactor;
+      if (y_t < -1e-8) {
+        safeWithdrawalRate = Math.min(safeWithdrawalRate, 12 * x_t / -y_t);
+      }
 
       // Copy pre-cashflow values to active array
       for (let i = 0; i < numAssets; i++) {
@@ -315,9 +318,9 @@ self.onmessage = function(e) {
     const sortino = annualDownsideDeviation > 0 ? (twrrNominal - annualRiskFree) / annualDownsideDeviation : 0;
 
     // SWR and PWR calculation (closed-form, annual rate)
-    const swrVal = Math.abs(y_t) > 1e-8 ? -12 * (x_t / y_t) : 0;
+    const swrVal = Number.isFinite(safeWithdrawalRate) ? Math.max(0, safeWithdrawalRate) : 0;
     const endRealTargetFactor = Math.pow(1 + monthlyInflation, numMonths);
-    const pwrVal = Math.abs(y_t) > 1e-8 ? 12 * ((endRealTargetFactor - x_t) / y_t) : 0;
+    const pwrVal = y_t < -1e-8 ? Math.max(0, 12 * ((x_t - endRealTargetFactor) / -y_t)) : 0;
 
     // Save outputs
     allFinalBalancesNominal[pathIdx] = finalBalanceNominal;
@@ -432,6 +435,7 @@ self.onmessage = function(e) {
       conservativeAdjustments,
       annualCostRate,
       seed,
+      settings,
       modelUsed: useBootstrap ? 'bootstrap' : 'statistical'
     }
   });

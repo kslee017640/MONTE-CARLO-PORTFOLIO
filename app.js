@@ -1,5 +1,5 @@
 // app.js
-// V3.20: simulation reliability, reproducibility, cost, and deployment improvements.
+// V3.30: consistent result snapshots, percentile controls, validated metrics, and restore support.
 
 // Default portfolio assets & weights requested by the user
 const DEFAULT_PORTFOLIO = [
@@ -102,6 +102,8 @@ const elements = {
   chkInflationAdjusted: document.getElementById('chkInflationAdjusted'),
   btnDownloadCSV: document.getElementById('btnDownloadCSV'),
   btnDownloadJSON: document.getElementById('btnDownloadJSON'),
+  btnImportJSON: document.getElementById('btnImportJSON'),
+  inputImportJSON: document.getElementById('inputImportJSON'),
   
   loadingOverlay: document.getElementById('loadingOverlay'),
   loadingText: document.getElementById('loadingText'),
@@ -149,6 +151,15 @@ window.addEventListener('DOMContentLoaded', () => {
   elements.crashEnabled?.addEventListener('change', updateCrashOptionState);
   elements.simulationModel?.addEventListener('change', () => {
     if (state.historicalReturnRows.length > 0) calibrateModelToHistoricalPeriod();
+    invalidateSimulationResults();
+  });
+  elements.rebalanceFreq?.addEventListener('change', () => {
+    if (state.historicalReturnRows.length > 0) calibrateModelToHistoricalPeriod();
+    invalidateSimulationResults();
+  });
+  elements.simulationSeed?.addEventListener('change', () => {
+    if (state.historicalReturnRows.length > 0) calibrateModelToHistoricalPeriod();
+    invalidateSimulationResults();
   });
   elements.btnRecalibrateModel?.addEventListener('click', calibrateModelToHistoricalPeriod);
   elements.btnToggleManual.addEventListener('click', toggleManualEditor);
@@ -160,6 +171,14 @@ window.addEventListener('DOMContentLoaded', () => {
   
   elements.btnDownloadCSV.addEventListener('click', downloadCSV);
   elements.btnDownloadJSON.addEventListener('click', downloadJSONState);
+  elements.btnImportJSON?.addEventListener('click', () => elements.inputImportJSON?.click());
+  elements.inputImportJSON?.addEventListener('change', importJSONState);
+  [elements.initialAmount, elements.cashflowType, elements.cashflowAmount, elements.cashflowFreq,
+    elements.inflationAdjusted, elements.inflationRate, elements.simulationPeriod,
+    elements.riskFreeRate, elements.percentileIntervals, elements.simRunsCount,
+    elements.crashEnabled, elements.crashTicker, elements.crashIntervalYears,
+    elements.crashDropPct, elements.returnHaircut, elements.volatilityMultiplier,
+    elements.annualCostRate].forEach(control => control?.addEventListener('change', invalidateSimulationResults));
   
   // Modal handlers
   elements.btnCloseModal.addEventListener('click', closeModal);
@@ -320,6 +339,14 @@ function resetCalibrationState() {
   }
 }
 
+function invalidateSimulationResults() {
+  if (!state.simulationResults) return;
+  state.simulationResults = null;
+  elements.sectionResults.style.opacity = '0.5';
+  elements.sectionResults.style.pointerEvents = 'none';
+  elements.statusText.innerText = '2단계 입력값이 변경되었습니다. 시뮬레이션을 다시 실행해주세요.';
+}
+
 // Handle cashflow inputs visibility
 function handleCashflowTypeChange() {
   const type = elements.cashflowType.value;
@@ -381,6 +408,7 @@ function renderTickers() {
       state.portfolio[index].allocation = val;
       updateAllocationTotal();
       updateAllocationPieChart();
+      resetCalibrationState();
     });
     
     // Remove ticker event
@@ -454,7 +482,7 @@ function updateAllocationTotal() {
   elements.allocationTotalVal.innerText = `${total}%`;
   elements.allocationProgressFill.style.width = `${Math.min(total, 100)}%`;
   
-  if (total === 100) {
+  if (isAllocationTotalValid(total)) {
     elements.allocationTotalBar.className = 'allocation-total-bar valid';
     elements.allocationProgressFill.className = 'allocation-progress-fill valid';
     elements.btnCalibrate.disabled = false;
@@ -802,7 +830,7 @@ async function calibrateParameters() {
   }
   
   const total = state.portfolio.reduce((sum, asset) => sum + asset.allocation, 0);
-  if (total !== 100) {
+  if (!isAllocationTotalValid(total)) {
     alert(`포트폴리오 비중 합계가 100%이어야 시뮬레이션을 실행할 수 있습니다. (현재: ${total}%)`);
     // but we can still fetch parameters
   }
@@ -868,7 +896,7 @@ async function calibrateParameters() {
     elements.statusText.innerText = '상수값 추출 완료. 모수가 정상적으로 세팅되었습니다.';
     
     // Enable simulation button if total weight is 100
-    if (total === 100) {
+    if (isAllocationTotalValid(total)) {
       elements.btnRunSimulation.disabled = false;
       elements.statusText.innerText += ' [2단계: 가격 예측 실행] 버튼을 눌러 시뮬레이션을 실행하세요.';
     } else {
@@ -1626,26 +1654,61 @@ function getConservativeAdjustments() {
   return { returnHaircut, volatilityMultiplier };
 }
 
+function isAllocationTotalValid(total) {
+  return Number.isFinite(total) && Math.abs(total - 100) < 0.01;
+}
+
+function buildSimulationSettings() {
+  return {
+    years: parseInt(elements.simulationPeriod.value, 10),
+    numPaths: parseInt(elements.simRunsCount.value, 10),
+    initialAmount: parseFloat(elements.initialAmount.value),
+    cashflowType: elements.cashflowType.value,
+    cashflowAmount: parseFloat(elements.cashflowAmount.value) || 0,
+    cashflowFreq: elements.cashflowFreq.value,
+    inflationAdjusted: elements.inflationAdjusted.value === 'yes',
+    inflationRate: parseFloat(elements.inflationRate.value) / 100,
+    rebalanceFreq: elements.rebalanceFreq.value,
+    riskFreeRate: parseFloat(elements.riskFreeRate.value) / 100,
+    model: elements.simulationModel.value,
+    outputPercentiles: parseOutputPercentiles(),
+    seedText: elements.simulationSeed?.value || 'KS2026',
+    annualCostRate: Math.max(0, Math.min(0.2, (parseFloat(elements.annualCostRate?.value) || 0) / 100)),
+    crashEnabled: elements.crashEnabled?.value || 'no',
+    crashTicker: elements.crashTicker?.value || 'QQQ',
+    crashIntervalYears: parseFloat(elements.crashIntervalYears?.value) || 7,
+    crashDropPct: parseFloat(elements.crashDropPct?.value) || 0,
+    returnHaircut: parseFloat(elements.returnHaircut?.value) || 0,
+    volatilityMultiplier: parseFloat(elements.volatilityMultiplier?.value) || 1,
+    portfolio: state.portfolio.map(asset => ({ ...asset }))
+  };
+}
+
 // Step 2: Dispatch and Run Monte Carlo Simulation
 function runMonteCarlo() {
   const total = state.portfolio.reduce((sum, asset) => sum + asset.allocation, 0);
-  if (total !== 100) {
+  if (!isAllocationTotalValid(total)) {
     alert(`포트폴리오 비중 합계가 100%이어야 시뮬레이션을 실행할 수 있습니다. (현재: ${total}%)`);
     return;
   }
   
-  const years = parseInt(elements.simulationPeriod.value);
-  const numPaths = parseInt(elements.simRunsCount.value);
-  const initialAmountVal = parseFloat(elements.initialAmount.value);
-  const cashflowTypeVal = elements.cashflowType.value;
-  const cashflowAmountVal = parseFloat(elements.cashflowAmount.value) || 0;
-  const cashflowFreqVal = elements.cashflowFreq.value;
-  const inflationAdjustedVal = elements.inflationAdjusted.value === 'yes';
-  const inflationRateVal = parseFloat(elements.inflationRate.value) / 100;
-  const rebalanceFreqVal = elements.rebalanceFreq.value;
-  const riskFreeRateVal = parseFloat(elements.riskFreeRate.value) / 100;
-  const simulationModelVal = elements.simulationModel.value;
-  const outputPercentiles = parseOutputPercentiles();
+  const settings = buildSimulationSettings();
+  const { years, numPaths, initialAmount: initialAmountVal, cashflowType: cashflowTypeVal,
+    cashflowAmount: cashflowAmountVal, cashflowFreq: cashflowFreqVal,
+    inflationAdjusted: inflationAdjustedVal, inflationRate: inflationRateVal,
+    rebalanceFreq: rebalanceFreqVal, riskFreeRate: riskFreeRateVal,
+    model: simulationModelVal, outputPercentiles } = settings;
+  if (!Number.isFinite(years) || years <= 0 || !Number.isFinite(numPaths) || numPaths <= 0 ||
+      !Number.isFinite(initialAmountVal) || initialAmountVal <= 0 ||
+      !Number.isFinite(inflationRateVal) || inflationRateVal < 0 ||
+      !Number.isFinite(riskFreeRateVal)) {
+    alert('초기자산, 기간, 횟수, 물가상승률, 무위험 이자율 입력값을 확인해주세요.');
+    return;
+  }
+  if (state.portfolio.some(asset => !state.calibratedParams[asset.ticker])) {
+    alert('포트폴리오가 변경되었습니다. 1단계를 다시 실행해주세요.');
+    return;
+  }
   const totalInvestedVal = calculateTotalInvested();
   const crashSettings = buildCrashSettings();
   const conservativeAdjustments = getConservativeAdjustments();
@@ -1724,8 +1787,9 @@ function runMonteCarlo() {
     totalInvested: totalInvestedVal,
     crashSettings,
     conservativeAdjustments,
-    seed: hashSeed(elements.simulationSeed?.value || 'KS2026'),
-    annualCostRate: Math.max(0, Math.min(0.2, (parseFloat(elements.annualCostRate?.value) || 0) / 100))
+    seed: hashSeed(settings.seedText),
+    annualCostRate: settings.annualCostRate,
+    settings
   });
   
   // Handle worker messages
@@ -1757,18 +1821,19 @@ function runMonteCarlo() {
 // Display simulation outputs
 function displaySimulationResults() {
   const results = state.simulationResults;
-  const numPaths = parseInt(elements.simRunsCount.value);
-  const years = parseInt(elements.simulationPeriod.value);
-  const initialVal = parseFloat(elements.initialAmount.value);
-  const cashflowTypeVal = elements.cashflowType.value;
-  const cashflowAmt = parseFloat(elements.cashflowAmount.value) || 0;
-  const cashflowFreqText = elements.cashflowFreq.value === 'annually' ? '매년' : '매월';
+  const settings = results.settings || buildSimulationSettings();
+  const numPaths = settings.numPaths;
+  const years = settings.years;
+  const initialVal = settings.initialAmount;
+  const cashflowTypeVal = settings.cashflowType;
+  const cashflowAmt = settings.cashflowAmount;
+  const cashflowFreqText = settings.cashflowFreq === 'annually' ? '매년' : '매월';
   const totalInvested = results.totalInvested || calculateTotalInvested();
   const crashSettings = results.crashSettings || buildCrashSettings();
   const conservativeAdjustments = results.conservativeAdjustments || getConservativeAdjustments();
   const annualCostRate = Number.isFinite(results.annualCostRate)
     ? results.annualCostRate
-    : Math.max(0, (parseFloat(elements.annualCostRate?.value) || 0) / 100);
+    : settings.annualCostRate;
   
   // Update description text
   let cashflowText = "현금 흐름 없음";
@@ -1856,10 +1921,15 @@ function parseOutputPercentiles() {
   return unique.length > 0 ? unique : [5, 10, 25, 50, 75, 90, 95];
 }
 
+function getResultPercentiles(results) {
+  const requested = results.settings?.outputPercentiles || parseOutputPercentiles();
+  return requested.filter(p => results.summaryPercentiles?.finalBalanceNominal?.[p] !== undefined);
+}
+
 function getPlotPercentiles(results) {
-  const preferred = [5, 10, 25, 50, 75, 90, 95];
   const available = Object.keys(results.percentileTrajectoriesNominal || {}).map(Number);
-  const plotList = preferred.filter(p => available.includes(p));
+  const requested = results.settings?.outputPercentiles || parseOutputPercentiles();
+  const plotList = requested.filter(p => available.includes(p));
   return plotList.length > 0 ? plotList : available.sort((a, b) => a - b).slice(0, 7);
 }
 
@@ -1879,7 +1949,7 @@ function getProjectionYBounds(trajectoryData, percentilesToPlot, logScale) {
 // Render performance summary table (percentiles)
 function renderSummaryTable() {
   const results = state.simulationResults;
-  const pList = parseOutputPercentiles().filter(p => results.summaryPercentiles.finalBalanceNominal[p] !== undefined);
+  const pList = getResultPercentiles(results);
   
   // Setup header
   elements.summaryTableHeaderRow.innerHTML = `<th>성과 통계지표 (Metrics)</th>`;
@@ -1966,7 +2036,7 @@ function updateProjectionChart() {
   
   const logScale = elements.chkLogScale.checked;
   const inflationAdjusted = elements.chkInflationAdjusted.checked;
-  const years = parseInt(elements.simulationPeriod.value);
+  const years = results.settings?.years || parseInt(elements.simulationPeriod.value, 10);
   const chartTextColor = getCssVar('--color-text-secondary', '#94a3b8');
   const chartLegendColor = getCssVar('--color-text-primary', '#f8fafc');
   const chartGridColor = document.documentElement.getAttribute('data-theme') === 'light'
@@ -2113,13 +2183,18 @@ function updateProjectionChart() {
 function downloadCSV() {
   const results = state.simulationResults;
   if (!results) return;
-  
-  const pList = parseOutputPercentiles().filter(p => results.summaryPercentiles.finalBalanceNominal[p] !== undefined);
+  const settings = results.settings || buildSimulationSettings();
+  const pList = getResultPercentiles(results);
   
   let csv = '\uFEFF'; // Excel UTF-8 BOM
   csv += 'Monte Carlo Simulation Results Summary\n';
   csv += `Created: ${new Date().toLocaleString()}\n`;
-  csv += `Initial Amount: $${elements.initialAmount.value}\n`;
+  csv += `Initial Amount: $${settings.initialAmount}\n`;
+  csv += `Simulation Period: ${settings.years} years\n`;
+  csv += `Simulation Paths: ${settings.numPaths}\n`;
+  csv += `Model: ${settings.model}\n`;
+  csv += `Seed: ${settings.seedText}\n`;
+  csv += `Annual Cost Rate: ${settings.annualCostRate}\n`;
   csv += `Total Invested: ${state.simulationResults.totalInvested || calculateTotalInvested()}\n\n`;
   
   // Headers
@@ -2150,7 +2225,7 @@ function downloadCSV() {
   // Downsampled Trajectories
   csv += '\n\nPercentile Growth Trajectories (Nominal)\n';
   csv += 'Year,' + pList.map(p => `${p}th Percentile`).join(',') + '\n';
-  const yearsCount = parseInt(elements.simulationPeriod.value);
+  const yearsCount = settings.years;
   
   for (let y = 0; y <= yearsCount; y++) {
     csv += `Year ${y},` + pList.map(p => {
@@ -2167,6 +2242,7 @@ function downloadCSV() {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }
 
 // Download JSON State Backup for offline imports
@@ -2174,9 +2250,13 @@ function downloadJSONState() {
   if (!state.simulationResults) return;
   
   const backup = {
+    version: 'V3.30',
     portfolio: state.portfolio,
     calibratedParams: state.calibratedParams,
     correlationMatrix: Array.from(state.correlationMatrix).map(row => Array.from(row)),
+    historicalReturnRows: state.historicalReturnRows,
+    alignedDates: state.alignedDates,
+    historicalCoverage: state.historicalCoverage,
     results: state.simulationResults,
     timestamp: new Date().toISOString()
   };
@@ -2190,6 +2270,85 @@ function downloadJSONState() {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+function applyImportedSettings(settings) {
+  if (!settings) return;
+  const values = [
+    [elements.initialAmount, settings.initialAmount],
+    [elements.cashflowType, settings.cashflowType],
+    [elements.cashflowAmount, settings.cashflowAmount],
+    [elements.cashflowFreq, settings.cashflowFreq],
+    [elements.inflationAdjusted, settings.inflationAdjusted ? 'yes' : 'no'],
+    [elements.inflationRate, Number.isFinite(settings.inflationRate) ? settings.inflationRate * 100 : null],
+    [elements.simulationPeriod, settings.years],
+    [elements.rebalanceFreq, settings.rebalanceFreq],
+    [elements.riskFreeRate, Number.isFinite(settings.riskFreeRate) ? settings.riskFreeRate * 100 : null],
+    [elements.percentileIntervals, settings.outputPercentiles?.join(',')],
+    [elements.simRunsCount, settings.numPaths],
+    [elements.simulationModel, settings.model],
+    [elements.simulationSeed, settings.seedText],
+    [elements.annualCostRate, Number.isFinite(settings.annualCostRate) ? settings.annualCostRate * 100 : null],
+    [elements.crashEnabled, settings.crashEnabled],
+    [elements.crashTicker, settings.crashTicker],
+    [elements.crashIntervalYears, settings.crashIntervalYears],
+    [elements.crashDropPct, settings.crashDropPct],
+    [elements.returnHaircut, settings.returnHaircut],
+    [elements.volatilityMultiplier, settings.volatilityMultiplier]
+  ];
+  values.forEach(([control, value]) => {
+    if (control && value !== undefined && value !== null) control.value = value;
+  });
+  handleCashflowTypeChange();
+  updateCrashOptionState();
+}
+
+async function importJSONState(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  try {
+    const backup = JSON.parse(await file.text());
+    if (!Array.isArray(backup.portfolio) || !backup.calibratedParams ||
+        !Array.isArray(backup.correlationMatrix) || !backup.results?.summaryPercentiles) {
+      throw new Error('지원되지 않는 백업 파일 형식입니다.');
+    }
+    const assetCount = backup.portfolio.length;
+    if (assetCount === 0 || backup.correlationMatrix.length !== assetCount ||
+        backup.correlationMatrix.some(row => !Array.isArray(row) || row.length !== assetCount)) {
+      throw new Error('백업 파일의 포트폴리오와 상관행렬 크기가 일치하지 않습니다.');
+    }
+
+    state.portfolio = backup.portfolio.map(asset => ({
+      ticker: String(asset.ticker || '').toUpperCase(),
+      name: String(asset.name || asset.ticker || ''),
+      allocation: Number(asset.allocation) || 0
+    }));
+    state.calibratedParams = backup.calibratedParams;
+    state.correlationMatrix = backup.correlationMatrix.map(row => Float64Array.from(row));
+    state.historicalReturnRows = Array.isArray(backup.historicalReturnRows) ? backup.historicalReturnRows : [];
+    state.alignedDates = Array.isArray(backup.alignedDates) ? backup.alignedDates : [];
+    state.historicalCoverage = backup.historicalCoverage || {};
+    state.simulationResults = backup.results;
+
+    renderTickers();
+    applyImportedSettings(backup.results.settings);
+    updateAllocationTotal();
+    updateAllocationPieChart();
+    renderParametersTable();
+    renderCorrelationHeatmap();
+    displaySimulationResults();
+    elements.btnRunSimulation.disabled = state.historicalReturnRows.length === 0;
+    elements.sectionResults.style.opacity = '1';
+    elements.sectionResults.style.pointerEvents = 'all';
+    elements.statusDot.className = 'status-dot active';
+    elements.statusText.innerText = `${file.name} 백업을 불러왔습니다.`;
+  } catch (error) {
+    elements.statusDot.className = 'status-dot error';
+    elements.statusText.innerText = `백업 불러오기 실패: ${error.message}`;
+  } finally {
+    event.target.value = '';
+  }
 }
 
 // Modal Candlestick Chart Variables
