@@ -444,7 +444,7 @@ input:checked + .slider:before {
 
 .ticker-item {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 92px 36px;
+  grid-template-columns: minmax(0, 1fr) 78px 78px 36px;
   gap: 0.6rem;
   align-items: center;
   background: rgba(15, 23, 42, 0.4);
@@ -452,6 +452,27 @@ input:checked + .slider:before {
   border-radius: 8px;
   border: 1px solid var(--border-light);
   transition: var(--transition-smooth);
+}
+
+.ticker-number-field {
+  min-width: 0;
+}
+
+.ticker-number-field > span {
+  display: block;
+  margin-bottom: 0.2rem;
+  color: var(--color-text-muted);
+  font-size: 0.65rem;
+  text-align: center;
+}
+
+.ticker-number-field input {
+  min-width: 0;
+}
+
+.expense-ratio-note {
+  margin: -0.4rem 0 0.75rem;
+  line-height: 1.45;
 }
 
 .ticker-item:hover {
@@ -1485,7 +1506,7 @@ tr:hover td {
   }
 
   .ticker-item {
-    grid-template-columns: minmax(0, 1fr) 82px 32px;
+    grid-template-columns: minmax(82px, 1fr) 66px 66px 30px;
     gap: 0.45rem;
   }
 
@@ -1493,7 +1514,8 @@ tr:hover td {
     min-width: 0;
   }
 
-  .ticker-weight-input {
+  .ticker-weight-input,
+  .ticker-expense-input {
     min-width: 0;
   }
 

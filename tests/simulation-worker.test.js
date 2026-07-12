@@ -1,4 +1,4 @@
-// V3.30 regression checks for deterministic paths, costs, and withdrawal metrics.
+// V3.40 regression checks for deterministic paths, per-asset costs, and withdrawal metrics.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -44,7 +44,7 @@ function runSimulation(overrides = {}) {
       crashSettings: { enabled: false },
       conservativeAdjustments: { returnHaircut: 0, volatilityMultiplier: 1 },
       seed: 12345,
-      annualCostRate: 0,
+      assetExpenseRates: [0],
       ...overrides
     }
   });
@@ -55,7 +55,7 @@ const first = runSimulation();
 const second = runSimulation();
 assert.deepEqual(first.summaryPercentiles, second.summaryPercentiles, 'same seed must reproduce results');
 
-const withCosts = runSimulation({ annualCostRate: 0.02 });
+const withCosts = runSimulation({ assetExpenseRates: [0.02] });
 assert.ok(
   withCosts.summaryPercentiles.finalBalanceNominal[50] < first.summaryPercentiles.finalBalanceNominal[50],
   'annual costs must reduce the median final balance'

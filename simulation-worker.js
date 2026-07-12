@@ -1,5 +1,5 @@
 // simulation-worker.js
-// V3.30: consistent settings snapshots and validated withdrawal metrics.
+// V3.40: per-asset expense ratios deducted once from fee-restored returns.
 
 self.onmessage = function(e) {
   const {
@@ -25,7 +25,7 @@ self.onmessage = function(e) {
     crashSettings = { enabled: false },
     conservativeAdjustments = { returnHaircut: 0, volatilityMultiplier: 1 },
     seed = 2026,
-    annualCostRate = 0,
+    assetExpenseRates = [],
     settings = null
   } = e.data;
 
@@ -42,7 +42,10 @@ self.onmessage = function(e) {
   const monthlyCrashProbability = crashEnabled
     ? 1 - Math.pow(1 - Math.min(1, 1 / crashSettings.intervalYears), 1 / 12)
     : 0;
-  const monthlyCostFactor = Math.pow(1 - Math.max(0, Math.min(0.2, annualCostRate)), 1 / 12);
+  const monthlyCostFactors = Array.from({ length: numAssets }, (_, index) => {
+    const rate = Math.max(0, Math.min(0.2, assetExpenseRates[index] || 0));
+    return Math.pow(1 - rate, 1 / 12);
+  });
 
   function createSeededRandom(initialSeed) {
     let value = initialSeed >>> 0;
@@ -174,7 +177,7 @@ self.onmessage = function(e) {
           returnFactors[i] = Math.exp(means[i] + volatilities[i] * Z[i]);
         }
       }
-      for (let i = 0; i < numAssets; i++) returnFactors[i] *= monthlyCostFactor;
+      for (let i = 0; i < numAssets; i++) returnFactors[i] *= monthlyCostFactors[i];
       if (applyCrashShock(returnFactors, monthsSinceCrash)) monthsSinceCrash = 0;
       else monthsSinceCrash++;
 
@@ -433,7 +436,7 @@ self.onmessage = function(e) {
       totalInvested,
       crashSettings,
       conservativeAdjustments,
-      annualCostRate,
+      assetExpenseRates,
       seed,
       settings,
       modelUsed: useBootstrap ? 'bootstrap' : 'statistical'

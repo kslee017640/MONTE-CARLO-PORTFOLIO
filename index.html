@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- V3.30: consistent result snapshots, percentile controls, withdrawal metrics, and backup restore. -->
+<!-- V3.40: per-ticker expense ratios and configurable USD/KRW conversion. -->
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Monte Carlo">
   <!-- Tailwind is avoided as per guidelines; custom stylesheet used -->
-  <link rel="stylesheet" href="styles.css?v=3.30">
+  <link rel="stylesheet" href="styles.css?v=3.40">
   <script>
     if (location.protocol !== 'file:') {
       document.write('<link rel="manifest" href="manifest.webmanifest">');
@@ -50,7 +50,7 @@
         <h1>Monte Carlo Portfolio Simulator</h1>
         <p>과거 데이터 기반 자산별 모수 추출 및 상관관계 반영 다차원 가격 예측 시뮬레이션</p>
         <div class="app-meta">
-          <span>V3.30</span>
+          <span>V3.40</span>
           <span>Designed by KS with Codex</span>
         </div>
       </div>
@@ -86,6 +86,7 @@
           </div>
 
           <div class="section-title-small">포트폴리오 자산 비중</div>
+          <p class="panel-subtitle expense-ratio-note">비중과 연간 운용보수를 티커별로 설정합니다. 기본 ETF 보수는 2026-07-12 기준 공식 순비용률이며 임의 티커는 0%로 추가됩니다.</p>
           
           <div class="ticker-list" id="tickerListContainer">
             <!-- Dynamically populated tickers go here -->
@@ -139,15 +140,15 @@
           <div class="form-row">
             <div class="form-group">
               <div class="label-with-help">
-                <label for="annualCostRate">포트폴리오 평균 연간비용률</label>
-                <button type="button" class="help-btn" aria-expanded="false" data-help-target="helpAnnualCostRate">?</button>
+                <label for="usdKrwRate">달러 환율 (USD/KRW)</label>
+                <button type="button" class="help-btn" aria-expanded="false" data-help-target="helpUsdKrwRate">?</button>
               </div>
-              <div id="helpAnnualCostRate" class="help-text">
-                포트폴리오 전체에 동일하게 적용하는 평균 비용률입니다. 운용보수, 거래비용, 레버리지 금융비용 등을 합산해 입력하며 세금과 환율은 포함하지 않습니다.
+              <div id="helpUsdKrwRate" class="help-text">
+                최종 명목·실질 자산액을 한화로 환산할 때 사용하는 표시용 환율입니다. 달러 기준 시뮬레이션 결과에는 영향을 주지 않습니다.
               </div>
               <div class="input-container input-with-suffix">
-                <input type="number" id="annualCostRate" value="0.50" min="0" max="20" step="0.05">
-                <span class="suffix">%</span>
+                <input type="number" id="usdKrwRate" value="1520" min="1" max="10000" step="1">
+                <span class="suffix">원</span>
               </div>
             </div>
             <div class="form-group">
@@ -395,7 +396,7 @@
                   <tr>
                     <th>티커</th>
                     <th>종목명 / 정보</th>
-                    <th style="text-align: right;">CAGR (수익률)</th>
+                    <th style="text-align: right;">CAGR (보수 차감 후)</th>
                     <th style="text-align: right;">변동성 (연)</th>
                     <th style="text-align: right;">샤프지수</th>
                     <th style="text-align: right;">비중</th>
@@ -607,6 +608,6 @@
   </div>
 
   <!-- Javascript Logic -->
-  <script src="app.js?v=3.30"></script>
+  <script src="app.js?v=3.40"></script>
 </body>
 </html>

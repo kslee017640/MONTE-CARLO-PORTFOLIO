@@ -1,28 +1,27 @@
 // app.js
-// V3.30: consistent result snapshots, percentile controls, validated metrics, and restore support.
+// V3.40: per-ticker expense ratios and configurable USD/KRW conversion.
 
 // Default portfolio assets & weights requested by the user
 const DEFAULT_PORTFOLIO = [
-  { ticker: 'QQQ', name: 'Invesco QQQ Trust', allocation: 5 },
-  { ticker: 'QLD', name: 'ProShares Ultra QQQ (2x)', allocation: 5 },
-  { ticker: 'TQQQ', name: 'ProShares UltraPro QQQ (3x)', allocation: 35 },
-  { ticker: 'SOXX', name: 'iShares Semiconductor ETF', allocation: 3 },
-  { ticker: 'USD', name: 'ProShares Ultra Semiconductors (2x)', allocation: 2 },
-  { ticker: 'SOXL', name: 'Direxion Daily Semiconductor Bull 3x', allocation: 10 },
-  { ticker: 'BTC-USD', name: 'Bitcoin USD', allocation: 15 },
-  { ticker: 'AAPL', name: 'Apple Inc.', allocation: 5 },
-  { ticker: 'TSLA', name: 'Tesla Inc.', allocation: 5 },
-  { ticker: 'SCHD', name: 'Schwab US Dividend Equity ETF', allocation: 15 }
+  { ticker: 'QQQ', name: 'Invesco QQQ Trust', allocation: 5, expenseRatio: 0.18 },
+  { ticker: 'QLD', name: 'ProShares Ultra QQQ (2x)', allocation: 5, expenseRatio: 0.95 },
+  { ticker: 'TQQQ', name: 'ProShares UltraPro QQQ (3x)', allocation: 35, expenseRatio: 0.82 },
+  { ticker: 'SOXX', name: 'iShares Semiconductor ETF', allocation: 3, expenseRatio: 0.34 },
+  { ticker: 'USD', name: 'ProShares Ultra Semiconductors (2x)', allocation: 2, expenseRatio: 0.95 },
+  { ticker: 'SOXL', name: 'Direxion Daily Semiconductor Bull 3x', allocation: 10, expenseRatio: 0.75 },
+  { ticker: 'BTC-USD', name: 'Bitcoin USD', allocation: 15, expenseRatio: 0 },
+  { ticker: 'AAPL', name: 'Apple Inc.', allocation: 5, expenseRatio: 0 },
+  { ticker: 'TSLA', name: 'Tesla Inc.', allocation: 5, expenseRatio: 0 },
+  { ticker: 'SCHD', name: 'Schwab US Dividend Equity ETF', allocation: 15, expenseRatio: 0.06 }
 ];
 
-// Approximate display-only FX rate for KRW summaries.
-const USD_KRW_RATE = 1520;
+const DEFAULT_USD_KRW_RATE = 1520;
 const HISTORICAL_CACHE_PREFIX = 'ks-mc-history';
 const HISTORICAL_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 // App State
 let state = {
-  portfolio: [...DEFAULT_PORTFOLIO],
+  portfolio: DEFAULT_PORTFOLIO.map(asset => ({ ...asset })),
   historicalPrices: {}, // ticker -> { dates: [], prices: [] }
   historicalCoverage: {}, // ticker -> { availableYears, requestedYears, insufficient }
   calibratedParams: {}, // ticker -> { cagr: num, vol: num, sharpe: num, startDate: str, endDate: str }
@@ -30,6 +29,7 @@ let state = {
   alignedDates: [],
   alignedPrices: {},
   historicalReturnRows: [], // daily simple returns aligned by date, preserving cross-asset movement for bootstrap
+  historicalGrossReturnRows: [], // fee-restored returns; per-ticker fees are deducted once inside simulations
   simulationResults: null,
   manualModeActive: false,
   worker: null
@@ -58,7 +58,7 @@ const elements = {
   simRunsCount: document.getElementById('simRunsCount'),
   simulationModel: document.getElementById('simulationModel'),
   simulationSeed: document.getElementById('simulationSeed'),
-  annualCostRate: document.getElementById('annualCostRate'),
+  usdKrwRate: document.getElementById('usdKrwRate'),
   crashEnabled: document.getElementById('crashEnabled'),
   crashTicker: document.getElementById('crashTicker'),
   crashIntervalYears: document.getElementById('crashIntervalYears'),
@@ -178,7 +178,7 @@ window.addEventListener('DOMContentLoaded', () => {
     elements.riskFreeRate, elements.percentileIntervals, elements.simRunsCount,
     elements.crashEnabled, elements.crashTicker, elements.crashIntervalYears,
     elements.crashDropPct, elements.returnHaircut, elements.volatilityMultiplier,
-    elements.annualCostRate].forEach(control => control?.addEventListener('change', invalidateSimulationResults));
+    elements.usdKrwRate].forEach(control => control?.addEventListener('change', invalidateSimulationResults));
   
   // Modal handlers
   elements.btnCloseModal.addEventListener('click', closeModal);
@@ -282,7 +282,7 @@ function resetPortfolio() {
 
 // Load default portfolio
 function loadDefaults() {
-  state.portfolio = [...DEFAULT_PORTFOLIO];
+  state.portfolio = DEFAULT_PORTFOLIO.map(asset => ({ ...asset }));
   renderTickers();
   updateCrashTickerOptions();
   updateAllocationTotal();
@@ -299,6 +299,7 @@ function resetCalibrationState() {
   state.alignedDates = [];
   state.alignedPrices = {};
   state.historicalReturnRows = [];
+  state.historicalGrossReturnRows = [];
   state.simulationResults = null;
   state.manualModeActive = false;
   elements.manualDataEditor.classList.remove('active');
@@ -393,9 +394,19 @@ function renderTickers() {
         <span class="ticker-symbol">${displaySymbol}</span>
         <span style="font-size:0.75rem; color:var(--color-text-secondary); overflow:hidden; line-height:1.35;" title="${asset.name}${coverageTitle}">${asset.name}${coverage?.synthetic ? `<span class="coverage-note">${coverage.sourceTicker} ${coverage.leverage}x 합성 데이터</span>` : ''}${coverage?.autoMaxApplied ? `<span class="coverage-note">자동 Max 적용: 최대 ${coverage.availableYears.toFixed(1)}년</span>` : ''}</span>
       </div>
-      <div class="input-container input-with-suffix">
-        <input type="number" class="ticker-weight-input" data-index="${index}" value="${asset.allocation}" min="0" max="100" step="1">
-        <span class="suffix">%</span>
+      <div class="ticker-number-field">
+        <span>비중</span>
+        <div class="input-container input-with-suffix">
+          <input type="number" class="ticker-weight-input" data-index="${index}" value="${asset.allocation}" min="0" max="100" step="1">
+          <span class="suffix">%</span>
+        </div>
+      </div>
+      <div class="ticker-number-field">
+        <span>보수</span>
+        <div class="input-container input-with-suffix">
+          <input type="number" class="ticker-expense-input" data-index="${index}" value="${Number(asset.expenseRatio || 0).toFixed(2)}" min="0" max="20" step="0.01">
+          <span class="suffix">%</span>
+        </div>
       </div>
       <button type="button" class="remove-ticker-btn" data-index="${index}">✕</button>
     `;
@@ -408,6 +419,12 @@ function renderTickers() {
       state.portfolio[index].allocation = val;
       updateAllocationTotal();
       updateAllocationPieChart();
+      resetCalibrationState();
+    });
+
+    item.querySelector('.ticker-expense-input').addEventListener('change', (e) => {
+      state.portfolio[index].expenseRatio = Math.max(0, Math.min(20, parseFloat(e.target.value) || 0));
+      e.target.value = state.portfolio[index].expenseRatio.toFixed(2);
       resetCalibrationState();
     });
     
@@ -466,7 +483,8 @@ function addTicker() {
   state.portfolio.push({
     ticker: apiTicker,
     name: tickerName,
-    allocation: 0
+    allocation: 0,
+    expenseRatio: DEFAULT_PORTFOLIO.find(asset => asset.ticker === apiTicker)?.expenseRatio || 0
   });
   
   elements.newTickerInput.value = '';
@@ -713,10 +731,13 @@ function createSyntheticLeveragedResult(ticker, fetchedResults) {
   if (!baseResult || baseResult.prices.length < 2) return null;
 
   const syntheticPrices = [100];
+  const expenseRate = Math.max(0, Math.min(0.2,
+    (state.portfolio.find(asset => asset.ticker === ticker)?.expenseRatio || 0) / 100));
+  const dailyFeeFactor = Math.pow(1 - expenseRate, 1 / 252);
   for (let i = 1; i < baseResult.prices.length; i++) {
     const dailyReturn = (baseResult.prices[i] / baseResult.prices[i - 1]) - 1;
     const leveragedReturn = Math.max(-0.95, dailyReturn * config.multiplier);
-    syntheticPrices.push(syntheticPrices[syntheticPrices.length - 1] * (1 + leveragedReturn));
+    syntheticPrices.push(syntheticPrices[syntheticPrices.length - 1] * (1 + leveragedReturn) * dailyFeeFactor);
   }
 
   return {
@@ -974,22 +995,30 @@ function calculateStatistics() {
   if (N <= 1) return;
   
   const returns = {};
+  const grossReturns = {};
   const means = {};
   const stdDevs = {};
   const cagrVals = {};
+  const grossCagrVals = {};
   
   // 1. Calculate Daily Log Returns
   tickers.forEach(ticker => {
     const prices = state.alignedPrices[ticker];
     const logRets = new Float64Array(N - 1);
+    const grossLogRets = new Float64Array(N - 1);
+    const expenseRate = Math.max(0, Math.min(0.2,
+      (state.portfolio.find(asset => asset.ticker === ticker)?.expenseRatio || 0) / 100));
+    const dailyFeeLog = Math.log(1 - expenseRate) / 252;
     let sum = 0;
     
     for (let t = 1; t < N; t++) {
       logRets[t - 1] = Math.log(prices[t] / prices[t - 1]);
+      grossLogRets[t - 1] = logRets[t - 1] - dailyFeeLog;
       sum += logRets[t - 1];
     }
     
     returns[ticker] = logRets;
+    grossReturns[ticker] = grossLogRets;
     const mean = sum / (N - 1);
     means[ticker] = mean;
     
@@ -1009,6 +1038,7 @@ function calculateStatistics() {
     const diffYears = (endDateObj - startDateObj) / (1000 * 60 * 60 * 24 * 365.25);
     
     cagrVals[ticker] = diffYears > 0.05 ? Math.pow(endPrice / startPrice, 1 / diffYears) - 1 : mean * 252;
+    grossCagrVals[ticker] = (1 + cagrVals[ticker]) / Math.max(0.0001, 1 - expenseRate) - 1;
   });
   
   // 2. Correlation Matrix
@@ -1047,8 +1077,10 @@ function calculateStatistics() {
   
   state.correlationMatrix = corrMatrix;
   state.historicalReturnRows = [];
+  state.historicalGrossReturnRows = [];
   for (let t = 0; t < N - 1; t++) {
     state.historicalReturnRows.push(tickers.map(ticker => Math.exp(returns[ticker][t]) - 1));
+    state.historicalGrossReturnRows.push(tickers.map(ticker => Math.exp(grossReturns[ticker][t]) - 1));
   }
   
   // 3. Store calibrated parameters
@@ -1057,11 +1089,14 @@ function calculateStatistics() {
   state.portfolio.forEach(asset => {
     const t = asset.ticker;
     const annualVol = stdDevs[t] * Math.sqrt(252);
-    const cagr = cagrVals[t];
-    const sharpe = annualVol > 0 ? (cagr - riskFreeRateVal) / annualVol : 0;
+    const netCagr = cagrVals[t];
+    const grossCagr = grossCagrVals[t];
+    const sharpe = annualVol > 0 ? (netCagr - riskFreeRateVal) / annualVol : 0;
     
     state.calibratedParams[t] = {
-      cagr: cagr,
+      cagr: grossCagr,
+      netCagr,
+      expenseRatio: asset.expenseRatio || 0,
       volatility: annualVol,
       sharpe: sharpe,
       startDate: state.alignedDates[0],
@@ -1220,6 +1255,10 @@ function simulateHistoricalCalibrationPaths(model, years, numPaths = 500, source
   const tradingDaysPerMonth = 21;
   const bootstrapBlockDays = 63;
   const random = createSeededRandom(hashSeed(`${elements.simulationSeed?.value || 'KS2026'}:calibration:${model}`));
+  const monthlyFeeFactors = state.portfolio.map(asset => {
+    const rate = Math.max(0, Math.min(0.2, (asset.expenseRatio || 0) / 100));
+    return Math.pow(1 - rate, 1 / 12);
+  });
   const useBootstrap = model === 'bootstrap' && sourceRows.length >= tradingDaysPerMonth;
   const means = calibrationInputs ? Array.from(calibrationInputs.means) : [];
   const volatilities = calibrationInputs ? Array.from(calibrationInputs.volatilities) : [];
@@ -1273,6 +1312,8 @@ function simulateHistoricalCalibrationPaths(model, years, numPaths = 500, source
         }
       }
 
+      for (let i = 0; i < numAssets; i++) returnFactors[i] *= monthlyFeeFactors[i];
+
       let value = 0;
       for (let i = 0; i < numAssets; i++) {
         assetValues[i] *= Math.max(0.0001, returnFactors[i]);
@@ -1321,13 +1362,14 @@ function calibrateModelToHistoricalPeriod() {
   const canHoldOut = state.historicalReturnRows.length >= 252;
   const splitIndex = canHoldOut ? Math.floor(state.historicalReturnRows.length * 0.7) : state.historicalReturnRows.length;
   const trainingRows = state.historicalReturnRows.slice(0, splitIndex);
+  const trainingGrossRows = state.historicalGrossReturnRows.slice(0, splitIndex);
   const validationRows = canHoldOut ? state.historicalReturnRows.slice(splitIndex) : state.historicalReturnRows;
   const actual = getHistoricalPortfolioMetrics(validationRows);
   if (!actual) return;
 
   const model = elements.simulationModel.value;
-  const calibrationInputs = buildCalibrationInputs(trainingRows);
-  const simulated = simulateHistoricalCalibrationPaths(model, actual.years, 500, trainingRows, calibrationInputs);
+  const calibrationInputs = buildCalibrationInputs(trainingGrossRows);
+  const simulated = simulateHistoricalCalibrationPaths(model, actual.years, 500, trainingGrossRows, calibrationInputs);
   const recommended = recommendConservativeAdjustments(actual, simulated);
 
   elements.returnHaircut.value = Math.round(recommended.returnHaircut * 100 / 5) * 5;
@@ -1373,7 +1415,7 @@ function renderParametersTable() {
       ? ` * ${coverage.sourceTicker} ${coverage.leverage}x 합성 데이터`
       : (coverage?.autoMaxApplied ? ` * 자동 Max 적용: 최대 ${coverage.availableYears.toFixed(1)}년 데이터` : '');
     const displaySymbol = asset.ticker.replace('-USD', '') + (coverage?.insufficient ? '*' : '');
-    const cagrFormatted = (params.cagr * 100).toFixed(2) + '%';
+    const cagrFormatted = ((params.netCagr ?? params.cagr) * 100).toFixed(2) + '%';
     const volFormatted = (params.volatility * 100).toFixed(2) + '%';
     const sharpeFormatted = params.sharpe.toFixed(2);
     
@@ -1479,7 +1521,7 @@ function toggleManualEditor() {
     // Populate manual inputs
     elements.manualInputsContainer.innerHTML = '';
     state.portfolio.forEach((asset, index) => {
-      const p = state.calibratedParams[asset.ticker] || { cagr: 0.1, volatility: 0.2 };
+      const p = state.calibratedParams[asset.ticker] || { cagr: 0.1, netCagr: 0.1, volatility: 0.2 };
       const row = document.createElement('div');
       row.style.display = 'grid';
       row.style.gridTemplateColumns = '1.2fr 1fr 1fr';
@@ -1492,7 +1534,7 @@ function toggleManualEditor() {
       row.innerHTML = `
         <div style="font-weight:700; color:var(--accent-cyan);">${asset.ticker.replace('-USD', '')} (${asset.allocation}%)</div>
         <div class="input-container input-with-suffix">
-          <input type="number" class="manual-cagr-input" data-ticker="${asset.ticker}" value="${(p.cagr * 100).toFixed(2)}" step="0.1">
+          <input type="number" class="manual-cagr-input" data-ticker="${asset.ticker}" value="${((p.netCagr ?? p.cagr) * 100).toFixed(2)}" step="0.1">
           <span class="suffix">%</span>
         </div>
         <div class="input-container input-with-suffix">
@@ -1526,7 +1568,11 @@ function applyManualParams() {
       };
     }
     
-    state.calibratedParams[ticker].cagr = customCAGR;
+    const asset = state.portfolio.find(item => item.ticker === ticker);
+    const expenseRate = Math.max(0, Math.min(0.2, (asset?.expenseRatio || 0) / 100));
+    state.calibratedParams[ticker].netCagr = customCAGR;
+    state.calibratedParams[ticker].cagr = (1 + customCAGR) / Math.max(0.0001, 1 - expenseRate) - 1;
+    state.calibratedParams[ticker].expenseRatio = asset?.expenseRatio || 0;
     state.calibratedParams[ticker].volatility = customVol;
     state.calibratedParams[ticker].sharpe = customVol > 0 ? (customCAGR - riskFreeRateVal) / customVol : 0;
   });
@@ -1673,7 +1719,7 @@ function buildSimulationSettings() {
     model: elements.simulationModel.value,
     outputPercentiles: parseOutputPercentiles(),
     seedText: elements.simulationSeed?.value || 'KS2026',
-    annualCostRate: Math.max(0, Math.min(0.2, (parseFloat(elements.annualCostRate?.value) || 0) / 100)),
+    usdKrwRate: Math.max(1, parseFloat(elements.usdKrwRate?.value) || DEFAULT_USD_KRW_RATE),
     crashEnabled: elements.crashEnabled?.value || 'no',
     crashTicker: elements.crashTicker?.value || 'QQQ',
     crashIntervalYears: parseFloat(elements.crashIntervalYears?.value) || 7,
@@ -1720,6 +1766,8 @@ function runMonteCarlo() {
   
   // Prepare parameters for Web Worker
   const allocations = state.portfolio.map(a => a.allocation / 100);
+  const assetExpenseRates = state.portfolio.map(asset =>
+    Math.max(0, Math.min(0.2, (asset.expenseRatio || 0) / 100)));
   
   // Scale annual returns and volatility to monthly returns (Log drift scale)
   const means = [];
@@ -1782,13 +1830,13 @@ function runMonteCarlo() {
     rebalanceFreq: rebalanceFreqVal,
     riskFreeRate: riskFreeRateVal,
     outputPercentiles,
-    historicalReturnRows: state.historicalReturnRows,
+    historicalReturnRows: state.historicalGrossReturnRows,
     probabilityBaseAmount: totalInvestedVal,
     totalInvested: totalInvestedVal,
     crashSettings,
     conservativeAdjustments,
     seed: hashSeed(settings.seedText),
-    annualCostRate: settings.annualCostRate,
+    assetExpenseRates,
     settings
   });
   
@@ -1831,9 +1879,10 @@ function displaySimulationResults() {
   const totalInvested = results.totalInvested || calculateTotalInvested();
   const crashSettings = results.crashSettings || buildCrashSettings();
   const conservativeAdjustments = results.conservativeAdjustments || getConservativeAdjustments();
-  const annualCostRate = Number.isFinite(results.annualCostRate)
-    ? results.annualCostRate
-    : settings.annualCostRate;
+  const resultPortfolio = settings.portfolio || state.portfolio;
+  const weightedExpenseRatio = resultPortfolio.reduce((sum, asset) =>
+    sum + (asset.allocation / 100) * (asset.expenseRatio || 0), 0);
+  const usdKrwRate = settings.usdKrwRate || DEFAULT_USD_KRW_RATE;
   
   // Update description text
   let cashflowText = "현금 흐름 없음";
@@ -1852,7 +1901,8 @@ function displaySimulationResults() {
     총투자금: <strong>${fmtCurrWithKrw(totalInvested)}</strong> |
     현금흐름: <strong>${cashflowText}</strong> | 
     폭락장: <strong>${crashText}</strong> |
-    연간비용: <strong>${(annualCostRate * 100).toFixed(2)}%</strong> |
+    가중 운용보수: <strong>${weightedExpenseRatio.toFixed(3)}%</strong> |
+    적용환율: <strong>1 USD = ${usdKrwRate.toLocaleString('ko-KR')}원</strong> |
     보수보정: <strong>수익 ${Math.round(conservativeAdjustments.returnHaircut * 100)}% 할인 / 변동성 ${conservativeAdjustments.volatilityMultiplier.toFixed(2)}x</strong> |
     예측 시나리오: <strong>${numPaths.toLocaleString()}개 조합</strong>
   `;
@@ -1874,9 +1924,12 @@ function fmtPct(val) {
 function fmtCurr(val) {
   return '$' + Math.round(val).toLocaleString();
 }
+function getUsdKrwRate(results = state.simulationResults) {
+  return results?.settings?.usdKrwRate || Math.max(1, parseFloat(elements.usdKrwRate?.value) || DEFAULT_USD_KRW_RATE);
+}
 function fmtCurrWithKrw(val) {
   const usd = fmtCurr(val);
-  const krw = formatKrwShort(val * USD_KRW_RATE);
+  const krw = formatKrwShort(val * getUsdKrwRate());
   return `${usd} (${krw})`;
 }
 function fmtAxisCompact(val) {
@@ -2194,7 +2247,8 @@ function downloadCSV() {
   csv += `Simulation Paths: ${settings.numPaths}\n`;
   csv += `Model: ${settings.model}\n`;
   csv += `Seed: ${settings.seedText}\n`;
-  csv += `Annual Cost Rate: ${settings.annualCostRate}\n`;
+  csv += `USD/KRW Rate: ${settings.usdKrwRate}\n`;
+  csv += 'Ticker Expense Ratios: ' + settings.portfolio.map(asset => `${asset.ticker} ${asset.expenseRatio || 0}%`).join(' / ') + '\n';
   csv += `Total Invested: ${state.simulationResults.totalInvested || calculateTotalInvested()}\n\n`;
   
   // Headers
@@ -2250,11 +2304,12 @@ function downloadJSONState() {
   if (!state.simulationResults) return;
   
   const backup = {
-    version: 'V3.30',
+    version: 'V3.40',
     portfolio: state.portfolio,
     calibratedParams: state.calibratedParams,
     correlationMatrix: Array.from(state.correlationMatrix).map(row => Array.from(row)),
     historicalReturnRows: state.historicalReturnRows,
+    historicalGrossReturnRows: state.historicalGrossReturnRows,
     alignedDates: state.alignedDates,
     historicalCoverage: state.historicalCoverage,
     results: state.simulationResults,
@@ -2289,7 +2344,7 @@ function applyImportedSettings(settings) {
     [elements.simRunsCount, settings.numPaths],
     [elements.simulationModel, settings.model],
     [elements.simulationSeed, settings.seedText],
-    [elements.annualCostRate, Number.isFinite(settings.annualCostRate) ? settings.annualCostRate * 100 : null],
+    [elements.usdKrwRate, settings.usdKrwRate],
     [elements.crashEnabled, settings.crashEnabled],
     [elements.crashTicker, settings.crashTicker],
     [elements.crashIntervalYears, settings.crashIntervalYears],
@@ -2322,11 +2377,18 @@ async function importJSONState(event) {
     state.portfolio = backup.portfolio.map(asset => ({
       ticker: String(asset.ticker || '').toUpperCase(),
       name: String(asset.name || asset.ticker || ''),
-      allocation: Number(asset.allocation) || 0
+      allocation: Number(asset.allocation) || 0,
+      expenseRatio: Math.max(0, Math.min(20,
+        Number.isFinite(Number(asset.expenseRatio))
+          ? Number(asset.expenseRatio)
+          : (DEFAULT_PORTFOLIO.find(item => item.ticker === String(asset.ticker || '').toUpperCase())?.expenseRatio || 0)))
     }));
     state.calibratedParams = backup.calibratedParams;
     state.correlationMatrix = backup.correlationMatrix.map(row => Float64Array.from(row));
     state.historicalReturnRows = Array.isArray(backup.historicalReturnRows) ? backup.historicalReturnRows : [];
+    state.historicalGrossReturnRows = Array.isArray(backup.historicalGrossReturnRows)
+      ? backup.historicalGrossReturnRows
+      : state.historicalReturnRows;
     state.alignedDates = Array.isArray(backup.alignedDates) ? backup.alignedDates : [];
     state.historicalCoverage = backup.historicalCoverage || {};
     state.simulationResults = backup.results;
