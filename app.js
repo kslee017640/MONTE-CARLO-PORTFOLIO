@@ -1,5 +1,5 @@
 // app.js
-// V3.50: A/B portfolio comparison with goal, retirement, tax, and crisis scenarios.
+// V3.51: fix step-one allocation validation and step-two button activation.
 
 // Default portfolio assets & weights requested by the user
 const DEFAULT_PORTFOLIO = [
@@ -945,10 +945,14 @@ async function calibrateParameters() {
     return;
   }
   
-  const invalidPortfolio = getActivePortfolios().find(portfolio =>
-    !isAllocationTotalValid(portfolio.assets.reduce((sum, asset) => sum + asset.allocation, 0)));
+  const portfolioTotals = getActivePortfolios().map(portfolio => ({
+    portfolio,
+    total: portfolio.assets.reduce((sum, asset) => sum + asset.allocation, 0)
+  }));
+  const invalidPortfolio = portfolioTotals.find(item => !isAllocationTotalValid(item.total));
+  const allocationsValid = !invalidPortfolio;
   if (invalidPortfolio) {
-    alert(`포트폴리오 비중 합계가 100%이어야 시뮬레이션을 실행할 수 있습니다. (현재: ${total}%)`);
+    alert(`포트폴리오 ${invalidPortfolio.portfolio.id} 비중 합계가 100%이어야 시뮬레이션을 실행할 수 있습니다. (현재: ${invalidPortfolio.total}%)`);
     // but we can still fetch parameters
   }
   
@@ -1013,7 +1017,7 @@ async function calibrateParameters() {
     elements.statusText.innerText = '상수값 추출 완료. 모수가 정상적으로 세팅되었습니다.';
     
     // Enable simulation button if total weight is 100
-    if (isAllocationTotalValid(total)) {
+    if (allocationsValid) {
       elements.btnRunSimulation.disabled = false;
       elements.statusText.innerText += ' [2단계: 가격 예측 실행] 버튼을 눌러 시뮬레이션을 실행하세요.';
     } else {
@@ -2578,7 +2582,7 @@ function downloadJSONState() {
   if (!state.simulationResults) return;
   
   const backup = {
-    version: 'V3.50',
+    version: 'V3.51',
     schemaVersion: 3.5,
     portfolio: state.portfolios.A,
     portfolios: state.portfolios,
