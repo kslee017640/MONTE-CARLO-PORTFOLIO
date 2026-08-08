@@ -1,5 +1,5 @@
 // app.js
-// V3.51: fix step-one allocation validation and step-two button activation.
+// V3.52: add reliability contracts and a shared contextual help system.
 
 // Default portfolio assets & weights requested by the user
 const DEFAULT_PORTFOLIO = [
@@ -18,6 +18,45 @@ const DEFAULT_PORTFOLIO = [
 const DEFAULT_USD_KRW_RATE = 1520;
 const HISTORICAL_CACHE_PREFIX = 'ks-mc-history';
 const HISTORICAL_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const HELP_ENTRIES = Array.isArray(window.HELP_CONTENT) ? window.HELP_CONTENT : [];
+const CONTROL_HELP_KEYS = Object.freeze({
+  historicalPeriod: 'historicalPeriod',
+  initialAmount: 'initialAmount',
+  usdKrwRate: 'usdKrwRate',
+  simulationSeed: 'simulationSeed',
+  cashflowType: 'cashflowType',
+  cashflowAmount: 'cashflowAmount',
+  cashflowFreq: 'cashflowFreq',
+  cashflowCurrency: 'cashflowCurrency',
+  inflationAdjusted: 'inflationAdjusted',
+  inflationRate: 'inflationRate',
+  goalAmountKrw: 'goalAmountKrw',
+  retirementEnabled: 'retirementEnabled',
+  retirementStartYear: 'retirementStartYear',
+  retirementWithdrawalKrw: 'retirementWithdrawalKrw',
+  retirementInflationAdjusted: 'retirementInflationAdjusted',
+  taxEnabled: 'taxRate',
+  taxRate: 'taxRate',
+  simulationPeriod: 'simulationPeriod',
+  rebalanceFreq: 'rebalanceFreq',
+  riskFreeRate: 'riskFreeRate',
+  percentileIntervals: 'percentileIntervals',
+  simRunsCount: 'simRunsCount',
+  simulationModel: 'simulationModel',
+  stressMode: 'stressMode',
+  crashTicker: 'crashTicker',
+  crashIntervalYears: 'crashIntervalYears',
+  historicalCrisisPreset: 'historicalCrisisPreset',
+  historicalCrisisStartYear: 'historicalCrisisStartYear',
+  returnHaircut: 'returnHaircut',
+  volatilityMultiplier: 'volatilityMultiplier',
+  crashDropPct: 'crashDropPct'
+});
+const LEGACY_HELP_KEYS = Object.freeze({
+  helpMetricUsage: 'cagr',
+  helpBacktestCalibration: 'calibration',
+  helpRiskRatios: 'sharpe'
+});
 
 // App State
 let state = {
@@ -110,6 +149,12 @@ const elements = {
   themeColorMeta: document.getElementById('themeColorMeta'),
   btnCalibrate: document.getElementById('btnCalibrate'),
   btnRunSimulation: document.getElementById('btnRunSimulation'),
+  btnOpenGlossary: document.getElementById('btnOpenGlossary'),
+  helpGlossaryModal: document.getElementById('helpGlossaryModal'),
+  btnCloseGlossary: document.getElementById('btnCloseGlossary'),
+  helpGlossarySearch: document.getElementById('helpGlossarySearch'),
+  helpGlossaryCategories: document.getElementById('helpGlossaryCategories'),
+  helpGlossaryList: document.getElementById('helpGlossaryList'),
   
   statusDot: document.getElementById('statusDot'),
   statusText: document.getElementById('statusText'),
@@ -285,26 +330,206 @@ function moveCalibrationSectionIntoStepOne() {
   }
 }
 
+let activeGlossaryCategory = '전체';
+let glossaryReturnFocus = null;
+
+function getHelpEntry(id) {
+  return HELP_ENTRIES.find(entry => entry.id === id) || null;
+}
+
+function renderHelpPanel(entry) {
+  if (!entry) return '<p>등록된 설명이 없습니다.</p>';
+  return `
+    <strong class="help-panel-title">${entry.title}</strong>
+    <span>${entry.summary}</span>
+    <span><b>계산 방식</b>${entry.formula}</span>
+    <span><b>해석</b>${entry.interpretation}</span>
+    <span class="help-caution"><b>주의</b>${entry.caution}</span>
+  `;
+}
+
+function closeContextHelp(exceptPanel = null) {
+  document.querySelectorAll('.context-help-panel.active').forEach(panel => {
+    if (panel !== exceptPanel) panel.classList.remove('active');
+  });
+  document.querySelectorAll('.help-btn[aria-expanded="true"]').forEach(button => {
+    if (!exceptPanel || button.getAttribute('aria-controls') !== exceptPanel.id) {
+      button.setAttribute('aria-expanded', 'false');
+    }
+  });
+}
+
+function positionContextHelp(button, panel) {
+  const rect = button.getBoundingClientRect();
+  const width = Math.min(360, window.innerWidth - 32);
+  const anchorTop = Math.max(16, Math.min(window.innerHeight - 16, rect.top));
+  const anchorBottom = Math.max(16, Math.min(window.innerHeight - 16, rect.bottom));
+  panel.style.width = `${width}px`;
+  panel.style.left = `${Math.max(16, Math.min(window.innerWidth - width - 16, rect.right - width))}px`;
+  const panelHeight = Math.min(panel.scrollHeight, window.innerHeight - 32);
+  const below = anchorBottom + 8;
+  const top = below + panelHeight <= window.innerHeight - 16
+    ? below
+    : Math.max(16, anchorTop - panelHeight - 8);
+  panel.style.top = `${top}px`;
+}
+
+function configureHelpButton(button, key, panel) {
+  const entry = getHelpEntry(key);
+  if (!entry || !panel) {
+    console.warn(`도움말 연결을 찾을 수 없습니다: ${key}`);
+    button.disabled = true;
+    return;
+  }
+  button.dataset.helpKey = key;
+  button.removeAttribute('data-help-target');
+  button.setAttribute('aria-label', `${entry.title} 설명`);
+  button.setAttribute('aria-controls', panel.id);
+  button.setAttribute('aria-expanded', 'false');
+  panel.classList.add('context-help-panel');
+  panel.innerHTML = renderHelpPanel(entry);
+  document.body.appendChild(panel);
+}
+
+function attachHelpToControl(controlId, key) {
+  const label = document.querySelector(`label[for="${controlId}"]`);
+  if (!label) return;
+  let wrapper = label.closest('.label-with-help');
+  if (!wrapper) {
+    wrapper = document.createElement('div');
+    wrapper.className = 'label-with-help';
+    label.parentNode.insertBefore(wrapper, label);
+    wrapper.appendChild(label);
+  }
+  let button = wrapper.querySelector('.help-btn');
+  if (!button) {
+    button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'help-btn';
+    button.textContent = '?';
+    wrapper.appendChild(button);
+  }
+  let panel = button.dataset.helpTarget ? document.getElementById(button.dataset.helpTarget) : null;
+  if (!panel) {
+    panel = document.createElement('div');
+    panel.id = `contextHelp-${controlId}`;
+    panel.className = 'help-popover';
+    wrapper.parentNode.insertBefore(panel, wrapper.nextSibling);
+  }
+  configureHelpButton(button, key, panel);
+}
+
+function hydrateStandaloneHelpButtons() {
+  document.querySelectorAll('.help-btn[data-help-target]').forEach(button => {
+    const panel = document.getElementById(button.dataset.helpTarget);
+    const key = LEGACY_HELP_KEYS[button.dataset.helpTarget];
+    if (key) configureHelpButton(button, key, panel);
+  });
+  document.querySelectorAll('.help-btn[data-help-key]').forEach((button, index) => {
+    if (button.getAttribute('aria-controls')) return;
+    const key = button.dataset.helpKey;
+    const panel = document.createElement('div');
+    panel.id = `standaloneHelp-${key}-${index}`;
+    panel.className = 'help-popover context-help-panel';
+    const anchor = button.closest('.section-title-with-help, .expense-ratio-note, .panel-title-row') || button.parentElement;
+    anchor.parentNode.insertBefore(panel, anchor.nextSibling);
+    configureHelpButton(button, key, panel);
+  });
+}
+
+function renderGlossary(query = '', category = activeGlossaryCategory) {
+  if (!elements.helpGlossaryList) return;
+  const normalizedQuery = query.trim().toLocaleLowerCase('ko-KR');
+  const filtered = HELP_ENTRIES.filter(entry => {
+    const categoryMatches = category === '전체' || entry.category === category;
+    const searchable = [entry.title, entry.summary, entry.formula, ...entry.keywords].join(' ').toLocaleLowerCase('ko-KR');
+    return categoryMatches && (!normalizedQuery || searchable.includes(normalizedQuery));
+  });
+  elements.helpGlossaryList.innerHTML = filtered.length
+    ? filtered.map(entry => `
+      <article class="glossary-entry" data-help-entry="${entry.id}">
+        <div class="glossary-entry-heading"><span>${entry.category}</span><h3>${entry.title}</h3></div>
+        <p>${entry.summary}</p>
+        <dl>
+          <div><dt>계산 방식</dt><dd>${entry.formula}</dd></div>
+          <div><dt>해석</dt><dd>${entry.interpretation}</dd></div>
+          <div class="glossary-caution"><dt>주의</dt><dd>${entry.caution}</dd></div>
+        </dl>
+      </article>`).join('')
+    : '<div class="glossary-empty">검색 조건에 맞는 용어가 없습니다.</div>';
+}
+
+function selectGlossaryCategory(category) {
+  activeGlossaryCategory = category;
+  elements.helpGlossaryCategories?.querySelectorAll('button').forEach(button => {
+    const selected = button.dataset.category === category;
+    button.classList.toggle('active', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
+  renderGlossary(elements.helpGlossarySearch?.value || '', category);
+}
+
+function openGlossary() {
+  if (!elements.helpGlossaryModal) return;
+  glossaryReturnFocus = document.activeElement;
+  closeContextHelp();
+  elements.helpGlossaryModal.classList.add('active');
+  elements.helpGlossaryModal.setAttribute('aria-hidden', 'false');
+  renderGlossary(elements.helpGlossarySearch?.value || '');
+  requestAnimationFrame(() => elements.helpGlossarySearch?.focus());
+}
+
+function closeGlossary() {
+  if (!elements.helpGlossaryModal) return;
+  elements.helpGlossaryModal.classList.remove('active');
+  elements.helpGlossaryModal.setAttribute('aria-hidden', 'true');
+  if (glossaryReturnFocus?.focus) glossaryReturnFocus.focus();
+}
+
 function setupHelpToggles() {
-  document.querySelectorAll('.help-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const target = document.getElementById(btn.dataset.helpTarget);
-      if (!target) return;
-      const isPopover = target.classList.contains('help-popover');
-      if (isPopover) {
-        document.querySelectorAll('.help-popover.active').forEach(popover => {
-          if (popover !== target) popover.classList.remove('active');
-        });
-      }
-      const isOpen = target.classList.toggle('active');
-      btn.setAttribute('aria-expanded', String(isOpen));
-    });
+  Object.entries(CONTROL_HELP_KEYS).forEach(([controlId, key]) => attachHelpToControl(controlId, key));
+  hydrateStandaloneHelpButtons();
+
+  const categories = ['전체', ...new Set(HELP_ENTRIES.map(entry => entry.category))];
+  if (elements.helpGlossaryCategories) {
+    elements.helpGlossaryCategories.innerHTML = categories.map(category =>
+      `<button type="button" data-category="${category}" aria-pressed="${category === '전체'}">${category}</button>`
+    ).join('');
+  }
+  selectGlossaryCategory('전체');
+
+  document.addEventListener('click', event => {
+    const button = event.target.closest('.help-btn[data-help-key]');
+    if (button) {
+      const panel = document.getElementById(button.getAttribute('aria-controls'));
+      if (!panel) return;
+      if (panel.parentElement !== document.body) document.body.appendChild(panel);
+      const willOpen = !panel.classList.contains('active');
+      closeContextHelp(panel);
+      panel.classList.toggle('active', willOpen);
+      button.setAttribute('aria-expanded', String(willOpen));
+      if (willOpen) positionContextHelp(button, panel);
+      return;
+    }
+    if (!event.target.closest('.context-help-panel')) closeContextHelp();
   });
-  document.addEventListener('click', (event) => {
-    if (event.target.closest('.help-btn') || event.target.closest('.help-popover')) return;
-    document.querySelectorAll('.help-popover.active').forEach(popover => popover.classList.remove('active'));
-    document.querySelectorAll('.help-btn[aria-expanded="true"]').forEach(btn => btn.setAttribute('aria-expanded', 'false'));
+  elements.btnOpenGlossary?.addEventListener('click', openGlossary);
+  elements.btnCloseGlossary?.addEventListener('click', closeGlossary);
+  elements.helpGlossaryModal?.addEventListener('click', event => {
+    if (event.target === elements.helpGlossaryModal) closeGlossary();
   });
+  elements.helpGlossarySearch?.addEventListener('input', event => renderGlossary(event.target.value));
+  elements.helpGlossaryCategories?.addEventListener('click', event => {
+    const categoryButton = event.target.closest('button[data-category]');
+    if (categoryButton) selectGlossaryCategory(categoryButton.dataset.category);
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    if (elements.helpGlossaryModal?.classList.contains('active')) closeGlossary();
+    else closeContextHelp();
+  });
+  window.addEventListener('resize', () => closeContextHelp());
+  window.addEventListener('scroll', () => closeContextHelp(), true);
 }
 
 // Reset Portfolio
@@ -1851,6 +2076,15 @@ function isAllocationTotalValid(total) {
   return Number.isFinite(total) && Math.abs(total - 100) < 0.01;
 }
 
+function validateSimulationResults(results) {
+  const primary = results?.portfolios?.A || results;
+  if (!primary?.summaryPercentiles?.finalBalanceNominal ||
+      !primary?.percentileTrajectoriesNominal || !primary?.percentileTrajectoriesReal) {
+    throw new Error('결과 데이터 구조가 올바르지 않습니다. 시뮬레이션을 다시 실행해주세요.');
+  }
+  return true;
+}
+
 function buildSimulationSettings() {
   const advanced = buildAdvancedSettings();
   return {
@@ -2037,6 +2271,14 @@ function runMonteCarlo() {
     if (msg.type === 'progress') {
       elements.progressBarFill.style.width = `${msg.progress}%`;
     } else if (msg.type === 'results') {
+      try {
+        validateSimulationResults(msg.results);
+      } catch (error) {
+        showLoading(false);
+        elements.statusDot.className = 'status-dot error';
+        elements.statusText.innerText = error.message;
+        return;
+      }
       state.simulationResults = msg.results;
       state.resultPortfolioId = 'A';
       
@@ -2138,19 +2380,20 @@ function handleResultPortfolioTab(event) {
 
 function renderComparisonSummary(rootResults) {
   if (!elements.comparisonSummary) return;
+  removeDetachedMetricHelpPanels('metricHelp-comparison-');
   const a = rootResults.portfolios?.A || rootResults;
   const b = rootResults.portfolios?.B;
   const median = result => result?.summaryPercentiles?.finalBalanceNominal?.[50] ?? 0;
   const rows = [
-    ['총투자금', result => result.totalInvested || result.summaryPercentiles?.totalInvested?.[50] || 0, fmtCurrWithKrw],
-    ['최종 명목 자산', result => median(result), fmtCurrWithKrw],
-    ['최종 실질 자산', result => result.summaryPercentiles?.finalBalanceReal?.[50] || 0, fmtCurrWithKrw],
-    ['최종 세후 자산', result => result.summaryPercentiles?.finalBalanceAfterTax?.[50] || median(result), fmtCurrWithKrw],
-    ['은퇴 성공률', result => result.retirementSuccessRate || 0, value => `${value.toFixed(1)}%`],
-    ['종료 시점 명목 목표', result => result.goalProbabilities?.terminalNominal || 0, value => `${value.toFixed(1)}%`],
-    ['기간 중 명목 목표', result => result.goalProbabilities?.everNominal || 0, value => `${value.toFixed(1)}%`],
-    ['종료 시점 실질 목표', result => result.goalProbabilities?.terminalReal || 0, value => `${value.toFixed(1)}%`],
-    ['기간 중 실질 목표', result => result.goalProbabilities?.everReal || 0, value => `${value.toFixed(1)}%`]
+    ['총투자금', result => result.totalInvested || result.summaryPercentiles?.totalInvested?.[50] || 0, fmtCurrWithKrw, 'totalInvested'],
+    ['최종 명목 자산', result => median(result), fmtCurrWithKrw, 'finalBalanceNominal'],
+    ['최종 실질 자산', result => result.summaryPercentiles?.finalBalanceReal?.[50] || 0, fmtCurrWithKrw, 'finalBalanceReal'],
+    ['최종 세후 자산', result => result.summaryPercentiles?.finalBalanceAfterTax?.[50] || median(result), fmtCurrWithKrw, 'finalBalanceAfterTax'],
+    ['은퇴 성공률', result => result.retirementSuccessRate || 0, value => `${value.toFixed(1)}%`, 'retirementSuccess'],
+    ['종료 시점 명목 목표', result => result.goalProbabilities?.terminalNominal || 0, value => `${value.toFixed(1)}%`, 'goalProbability'],
+    ['기간 중 명목 목표', result => result.goalProbabilities?.everNominal || 0, value => `${value.toFixed(1)}%`, 'goalProbability'],
+    ['종료 시점 실질 목표', result => result.goalProbabilities?.terminalReal || 0, value => `${value.toFixed(1)}%`, 'goalProbability'],
+    ['기간 중 실질 목표', result => result.goalProbabilities?.everReal || 0, value => `${value.toFixed(1)}%`, 'goalProbability']
   ];
   const settings = rootResults.settings || {};
   const visibleRows = rows.filter((row, index) => {
@@ -2164,10 +2407,10 @@ function renderComparisonSummary(rootResults) {
     <div class="comparison-table-wrap">
       <table class="comparison-table">
         <thead><tr><th>항목</th><th>A</th>${b ? '<th>B</th><th>B - A</th>' : ''}</tr></thead>
-        <tbody>${visibleRows.map(([label, getter, formatter]) => {
+        <tbody>${visibleRows.map(([label, getter, formatter, helpKey], rowIndex) => {
           const aValue = getter(a);
           const bValue = b ? getter(b) : 0;
-          return `<tr><td>${label}</td><td>${formatter(aValue)}</td>${b ? `<td>${formatter(bValue)}</td><td>${formatter(bValue - aValue)}</td>` : ''}</tr>`;
+          return `<tr><td>${renderMetricLabel(label, helpKey, `comparison-${rowIndex}`)}</td><td>${formatFinite(aValue, formatter)}</td>${b ? `<td>${formatFinite(bValue, formatter)}</td><td>${formatFinite(bValue - aValue, formatter)}</td>` : ''}</tr>`;
         }).join('')}</tbody>
       </table>
     </div>
@@ -2175,6 +2418,22 @@ function renderComparisonSummary(rootResults) {
 }
 
 // Helper to format table cells
+function formatFinite(value, formatter, fallback = '-') {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? formatter(numeric) : fallback;
+}
+
+function renderMetricLabel(label, helpKey, instanceId) {
+  const entry = getHelpEntry(helpKey);
+  if (!entry) return label;
+  const panelId = `metricHelp-${instanceId}-${helpKey}`;
+  return `<span class="metric-label-with-help"><span>${label}</span><button type="button" class="help-btn" data-help-key="${helpKey}" aria-label="${entry.title} 설명" aria-controls="${panelId}" aria-expanded="false">?</button><span id="${panelId}" class="context-help-panel">${renderHelpPanel(entry)}</span></span>`;
+}
+
+function removeDetachedMetricHelpPanels(idPrefix) {
+  document.querySelectorAll(`body > .context-help-panel[id^="${idPrefix}"]`).forEach(panel => panel.remove());
+}
+
 function fmtPct(val) {
   return (val * 100).toFixed(2) + '%';
 }
@@ -2258,6 +2517,7 @@ function getProjectionYBounds(trajectoryData, percentilesToPlot, logScale) {
 
 // Render performance summary table (percentiles)
 function renderSummaryTable() {
+  removeDetachedMetricHelpPanels('metricHelp-summary-');
   const results = getSelectedPortfolioResults();
   const pList = getResultPercentiles(results);
   
@@ -2271,21 +2531,21 @@ function renderSummaryTable() {
   });
   
   const metricsMap = [
-    { label: "총투자금 (Total Invested)", key: "totalInvested", fmt: fmtCurrWithKrw, value: results.totalInvested || calculateTotalInvested() },
-    { label: "연평균 수익률 (TWRR nominal)", key: "twrrNominal", fmt: fmtPct },
-    { label: "연평균 실질수익률 (TWRR real)", key: "twrrReal", fmt: fmtPct },
-    { label: "최종 명목 자산액 (Portfolio End nominal)", key: "finalBalanceNominal", fmt: fmtCurrWithKrw },
-    { label: "최종 실질 자산액 (Portfolio End real)", key: "finalBalanceReal", fmt: fmtCurrWithKrw },
-    { label: "최종 세후 자산액 (After tax)", key: "finalBalanceAfterTax", fmt: fmtCurrWithKrw },
-    { label: "예상 세금 (Estimated tax)", key: "taxPaid", fmt: fmtCurrWithKrw },
-    { label: "연평균 단리수익률 (Nominal Mean)", key: "annualMeanReturn", fmt: fmtPct },
-    { label: "연평균 변동성 (Annualized Volatility)", key: "annualVolatility", fmt: fmtPct },
-    { label: "포트폴리오 샤프지수 (Sharpe Ratio)", key: "sharpe", fmt: fmtNum },
-    { label: "포트폴리오 소르티노지수 (Sortino Ratio)", key: "sortino", fmt: fmtNum },
-    { label: "최대 낙폭 (Maximum Drawdown nominal)", key: "maxDrawdownNominal", fmt: fmtPct },
-    { label: "최대 낙폭 (MDD excluding Cashflows)", key: "maxDrawdownExCash", fmt: fmtPct },
-    { label: "안전 은퇴인출률 (Safe Withdrawal Rate SWR)", key: "swr", fmt: fmtPct },
-    { label: "영구 은퇴인출률 (Perpetual Withdrawal SWR)", key: "pwr", fmt: fmtPct }
+    { label: "총투자금 (Total Invested)", key: "totalInvested", helpKey: "totalInvested", fmt: fmtCurrWithKrw, value: results.totalInvested || calculateTotalInvested() },
+    { label: "연평균 수익률 (TWRR nominal)", key: "twrrNominal", helpKey: "twrrNominal", fmt: fmtPct },
+    { label: "연평균 실질수익률 (TWRR real)", key: "twrrReal", helpKey: "twrrReal", fmt: fmtPct },
+    { label: "최종 명목 자산액 (Portfolio End nominal)", key: "finalBalanceNominal", helpKey: "finalBalanceNominal", fmt: fmtCurrWithKrw },
+    { label: "최종 실질 자산액 (Portfolio End real)", key: "finalBalanceReal", helpKey: "finalBalanceReal", fmt: fmtCurrWithKrw },
+    { label: "최종 세후 자산액 (After tax)", key: "finalBalanceAfterTax", helpKey: "finalBalanceAfterTax", fmt: fmtCurrWithKrw },
+    { label: "예상 세금 (Estimated tax)", key: "taxPaid", helpKey: "taxPaid", fmt: fmtCurrWithKrw },
+    { label: "연평균 단리수익률 (Nominal Mean)", key: "annualMeanReturn", helpKey: "annualMeanReturn", fmt: fmtPct },
+    { label: "연평균 변동성 (Annualized Volatility)", key: "annualVolatility", helpKey: "annualVolatility", fmt: fmtPct },
+    { label: "포트폴리오 샤프지수 (Sharpe Ratio)", key: "sharpe", helpKey: "sharpe", fmt: fmtNum },
+    { label: "포트폴리오 소르티노지수 (Sortino Ratio)", key: "sortino", helpKey: "sortino", fmt: fmtNum },
+    { label: "최대 낙폭 (Maximum Drawdown nominal)", key: "maxDrawdownNominal", helpKey: "maxDrawdownNominal", fmt: fmtPct },
+    { label: "최대 낙폭 (MDD excluding Cashflows)", key: "maxDrawdownExCash", helpKey: "maxDrawdownExCash", fmt: fmtPct },
+    { label: "안전 은퇴인출률 (Safe Withdrawal Rate SWR)", key: "swr", helpKey: "swr", fmt: fmtPct },
+    { label: "영구 은퇴인출률 (Perpetual Withdrawal SWR)", key: "pwr", helpKey: "pwr", fmt: fmtPct }
   ];
   
   elements.summaryTableBody.innerHTML = '';
@@ -2298,16 +2558,16 @@ function renderSummaryTable() {
       row.style.fontWeight = '700';
     }
     
-    row.innerHTML = `<td>${m.label}</td>`;
+    row.innerHTML = `<td>${renderMetricLabel(m.label, m.helpKey, `summary-${m.key}`)}</td>`;
     
     pList.forEach(p => {
-      const val = m.value !== undefined ? m.value : results.summaryPercentiles[m.key][p];
+      const val = m.value !== undefined ? m.value : results.summaryPercentiles?.[m.key]?.[p];
       let tdClass = '';
       if (m.key.includes("twrr") || m.key === "finalBalanceNominal" || m.key === "finalBalanceReal") {
         tdClass = val > 0 ? 'text-accent-green' : 'text-accent-rose';
       }
       
-      const valFormatted = m.fmt(val);
+      const valFormatted = formatFinite(val, m.fmt);
       row.innerHTML += `<td style="text-align: right;" class="${tdClass}">${valFormatted}</td>`;
     });
     
@@ -2582,7 +2842,7 @@ function downloadJSONState() {
   if (!state.simulationResults) return;
   
   const backup = {
-    version: 'V3.51',
+    version: 'V3.52',
     schemaVersion: 3.5,
     portfolio: state.portfolios.A,
     portfolios: state.portfolios,

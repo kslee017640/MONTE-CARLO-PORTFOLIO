@@ -1125,7 +1125,6 @@ tr:hover td {
 .help-popover strong {
   color: var(--color-text-primary);
 }
-}
 
 /* Results Performance Summary Custom styles */
 .results-header-actions {
@@ -1716,4 +1715,253 @@ tr:hover td {
 .modal-footer {
   border-top: 1px solid var(--border-light);
   padding-top: 0.75rem;
+}
+
+/* V3.52 contextual help and searchable glossary */
+.glossary-open-btn {
+  width: auto;
+  white-space: nowrap;
+}
+
+.section-title-with-help {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.inline-help-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 0.25rem;
+  vertical-align: middle;
+}
+
+.help-btn {
+  flex: 0 0 24px;
+  min-width: 24px;
+  padding: 0;
+  color: var(--color-text-primary);
+}
+
+.context-help-panel {
+  display: none;
+  position: fixed;
+  right: auto;
+  z-index: 260;
+  max-height: min(420px, calc(100vh - 32px));
+  overflow-y: auto;
+  padding: 0.9rem;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  background: var(--bg-surface-solid);
+  box-shadow: 0 18px 45px rgba(0, 0, 0, 0.42);
+  color: var(--color-text-secondary);
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+
+.context-help-panel.active {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.context-help-panel span,
+.context-help-panel b {
+  display: block;
+}
+
+.context-help-panel b {
+  margin-bottom: 0.1rem;
+  color: var(--color-text-primary);
+  font-size: 0.74rem;
+}
+
+.context-help-panel .help-panel-title {
+  color: var(--color-text-primary);
+  font-size: 0.92rem;
+}
+
+.context-help-panel .help-caution {
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--border-light);
+}
+
+.metric-label-with-help {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.metric-label-with-help > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.glossary-modal {
+  padding: 1rem;
+}
+
+.glossary-content {
+  width: min(960px, 100%);
+  max-width: 960px;
+  max-height: min(900px, calc(100vh - 32px));
+  overflow: hidden;
+}
+
+.glossary-content .modal-header h2 {
+  color: var(--color-text-primary);
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+}
+
+.glossary-content .modal-header p {
+  margin-top: 0.25rem;
+  color: var(--color-text-secondary);
+  font-size: 0.82rem;
+}
+
+.glossary-toolbar {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.glossary-categories {
+  display: flex;
+  gap: 0.4rem;
+  overflow-x: auto;
+  padding-bottom: 0.2rem;
+}
+
+.glossary-categories button {
+  min-height: 34px;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--border-light);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.glossary-categories button.active {
+  border-color: var(--accent-green);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.glossary-list {
+  min-height: 180px;
+  overflow-y: auto;
+  padding-right: 0.35rem;
+}
+
+.glossary-entry {
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.glossary-entry:first-child {
+  padding-top: 0.25rem;
+}
+
+.glossary-entry-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+}
+
+.glossary-entry-heading span {
+  flex: 0 0 auto;
+  color: var(--color-text-muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.glossary-entry h3 {
+  color: var(--color-text-primary);
+  font-size: 0.98rem;
+}
+
+.glossary-entry > p {
+  margin: 0.4rem 0 0.65rem;
+  color: var(--color-text-secondary);
+  font-size: 0.84rem;
+  line-height: 1.55;
+}
+
+.glossary-entry dl {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.glossary-entry dl > div {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 0.65rem;
+}
+
+.glossary-entry dt {
+  color: var(--color-text-primary);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.glossary-entry dd {
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.glossary-caution {
+  padding-top: 0.4rem;
+  border-top: 1px dashed var(--border-light);
+}
+
+.glossary-empty {
+  display: grid;
+  min-height: 180px;
+  place-items: center;
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+@media (max-width: 768px) {
+  .glossary-open-btn {
+    width: 100%;
+  }
+
+  .glossary-modal {
+    padding: 0.5rem;
+  }
+
+  .glossary-content {
+    width: 100%;
+    max-height: calc(100vh - 16px);
+    padding: 1rem;
+  }
+
+  .glossary-content .modal-header {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+
+  .glossary-entry dl > div {
+    grid-template-columns: 1fr;
+    gap: 0.1rem;
+  }
 }

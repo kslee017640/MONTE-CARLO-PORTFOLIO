@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- V3.51: Fix step-one allocation validation and step-two button activation. -->
+<!-- V3.52: Reliability review and expanded contextual help glossary. -->
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Monte Carlo">
   <!-- Tailwind is avoided as per guidelines; custom stylesheet used -->
-  <link rel="stylesheet" href="styles.css?v=3.51">
+  <link rel="stylesheet" href="styles.css?v=3.52.2">
   <script>
     if (location.protocol !== 'file:') {
       document.write('<link rel="manifest" href="manifest.webmanifest">');
@@ -50,11 +50,14 @@
         <h1>Monte Carlo Portfolio Simulator</h1>
         <p>과거 데이터 기반 자산별 모수 추출 및 상관관계 반영 다차원 가격 예측 시뮬레이션</p>
         <div class="app-meta">
-          <span>V3.51</span>
+          <span>V3.52</span>
           <span>Designed by KS with Codex</span>
         </div>
       </div>
       <div class="header-actions">
+        <button id="btnOpenGlossary" class="btn btn-secondary glossary-open-btn" type="button">
+          용어·계산식 사전
+        </button>
         <button id="btnThemeToggle" class="btn btn-secondary theme-toggle-btn" type="button" style="width: auto;">
           <span id="themeToggleIcon">☾</span>
           <span id="themeToggleText">Dark</span>
@@ -85,7 +88,10 @@
             </select>
           </div>
 
-          <div class="section-title-small">포트폴리오 자산 비중</div>
+          <div class="section-title-small section-title-with-help">
+            <span>포트폴리오 자산 비중</span>
+            <button type="button" class="help-btn" data-help-key="portfolioAllocation" aria-expanded="false" aria-label="포트폴리오 자산 비중 설명">?</button>
+          </div>
           <div class="portfolio-compare-controls">
             <div class="segmented-control" aria-label="편집할 포트폴리오 선택">
               <button type="button" class="segment-btn active" id="btnPortfolioA" data-portfolio-id="A">포트폴리오 A</button>
@@ -96,7 +102,7 @@
               <span>B 비교 사용</span>
             </label>
           </div>
-          <p class="panel-subtitle expense-ratio-note">비중과 연간 운용보수를 티커별로 설정합니다. 기본 ETF 보수는 2026-07-12 기준 공식 순비용률이며 임의 티커는 0%로 추가됩니다.</p>
+          <p class="panel-subtitle expense-ratio-note">비중과 연간 운용보수를 티커별로 설정합니다. 기본 ETF 보수는 2026-07-12 기준 공식 순비용률이며 임의 티커는 0%로 추가됩니다. <button type="button" class="help-btn inline-help-btn" data-help-key="expenseRatio" aria-expanded="false" aria-label="연간 운용보수 설명">?</button></p>
           
           <div class="ticker-list" id="tickerListContainer">
             <!-- Dynamically populated tickers go here -->
@@ -550,9 +556,12 @@
 
           <!-- Correlation Heatmap -->
           <div style="margin-top: 1.5rem; border-top: 1px solid var(--border-light); padding-top: 1.5rem;">
-            <h3 style="font-size: 0.95rem; font-family: var(--font-display); font-weight: 700; color: var(--color-text-secondary); margin-bottom: 1rem;">
-              🔗 자산간 상관계수 행렬 (Correlation Matrix Heatmap)
-            </h3>
+            <div class="panel-title-row">
+              <h3 style="font-size: 0.95rem; font-family: var(--font-display); font-weight: 700; color: var(--color-text-secondary); margin-bottom: 1rem;">
+                자산간 상관계수 행렬 (Correlation Matrix Heatmap)
+              </h3>
+              <button type="button" class="help-btn" data-help-key="correlation" aria-expanded="false" aria-label="상관계수 설명">?</button>
+            </div>
             <p class="panel-subtitle" style="margin-bottom: 1.25rem;">
               각 종목의 수익률 움직임 간 상관성을 계산한 결과입니다. (1.0 = 동일 방향 움직임, 0.0 = 독립, -1.0 = 정반대 방향)
             </p>
@@ -614,9 +623,12 @@
           <div class="charts-grid" style="margin-bottom: 2rem;">
             <!-- Line Chart Area -->
             <div style="display: flex; flex-direction: column;">
-              <h3 style="font-size: 0.95rem; font-family: var(--font-display); font-weight: 700; color: var(--color-text-secondary); margin-bottom: 0.75rem;">
-                시뮬레이션 연도별 자산가치 백분위 경계 (Percentile Boundaries)
-              </h3>
+              <div class="panel-title-row">
+                <h3 style="font-size: 0.95rem; font-family: var(--font-display); font-weight: 700; color: var(--color-text-secondary); margin-bottom: 0.75rem;">
+                  시뮬레이션 연도별 자산가치 백분위 경계 (Percentile Boundaries)
+                </h3>
+                <button type="button" class="help-btn" data-help-key="percentileTrajectory" aria-expanded="false" aria-label="백분위 자산 경로 설명">?</button>
+              </div>
               <div class="chart-scroll-frame">
                 <div class="chart-y-axis-fixed">
                   <canvas id="projectionYAxisChart"></canvas>
@@ -640,9 +652,12 @@
 
             <!-- Side Distribution Stats -->
             <div class="panel probability-panel">
-              <h3 style="font-size: 0.9rem; font-family: var(--font-display); font-weight: 700; color: var(--accent-cyan); margin-bottom: 0.75rem;">
-                최종 자산 도달 확률
-              </h3>
+              <div class="panel-title-row">
+                <h3 style="font-size: 0.9rem; font-family: var(--font-display); font-weight: 700; color: var(--color-text-primary); margin-bottom: 0.75rem;">
+                  최종 자산 도달 확률
+                </h3>
+                <button type="button" class="help-btn" data-help-key="probabilityMultiples" aria-expanded="false" aria-label="최종 자산배수 도달 확률 설명">?</button>
+              </div>
               <p style="font-size: 0.75rem; color: var(--color-text-secondary); margin-bottom: 1rem;">
                 시뮬레이션 종료 시점에 포트폴리오 가치가 다음 임계값에 도달할 확률입니다. (총투자금 기준)
               </p>
@@ -703,6 +718,25 @@
 
   </div>
 
+  <!-- Searchable Help And Formula Glossary -->
+  <div id="helpGlossaryModal" class="modal-overlay glossary-modal" aria-hidden="true">
+    <div class="modal-content glossary-content" role="dialog" aria-modal="true" aria-labelledby="helpGlossaryTitle">
+      <div class="modal-header">
+        <div>
+          <h2 id="helpGlossaryTitle">용어·계산식 사전</h2>
+          <p>입력값과 결과 지표의 뜻, 계산 방식, 해석과 한계를 확인할 수 있습니다.</p>
+        </div>
+        <button id="btnCloseGlossary" type="button" class="close-modal-btn" aria-label="용어·계산식 사전 닫기">×</button>
+      </div>
+      <div class="glossary-toolbar">
+        <label class="visually-hidden" for="helpGlossarySearch">용어 검색</label>
+        <input id="helpGlossarySearch" type="search" placeholder="예: CAGR, 물가, 인출률, Bootstrap">
+        <div id="helpGlossaryCategories" class="glossary-categories" aria-label="도움말 범주"></div>
+      </div>
+      <div id="helpGlossaryList" class="glossary-list" aria-live="polite"></div>
+    </div>
+  </div>
+
   <!-- Ticker Candle Chart Modal -->
   <div id="chartModal" class="modal-overlay" style="display: none;">
     <div class="modal-content">
@@ -723,6 +757,7 @@
   </div>
 
   <!-- Javascript Logic -->
-  <script src="app.js?v=3.51"></script>
+  <script src="help-content.js?v=3.52.1"></script>
+  <script src="app.js?v=3.52.4"></script>
 </body>
 </html>
