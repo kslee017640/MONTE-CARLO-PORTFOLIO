@@ -1,4 +1,4 @@
-/* styles.css */
+/* V3.53: Progressive input states and category color tokens. */
 
 /* Google Fonts Import */
 @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap');
@@ -33,6 +33,10 @@
   --accent-rose-glow: rgba(244, 63, 94, 0.2);
   --accent-amber: #f59e0b;
   --accent-amber-glow: rgba(245, 158, 11, 0.2);
+  --category-cashflow: #34d399;
+  --category-retirement: #d09aea;
+  --category-tax: #fb7185;
+  --category-risk: #f87171;
   
   --shadow-premium: 0 10px 40px -10px rgba(0, 0, 0, 0.5);
   --transition-smooth: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
@@ -63,6 +67,10 @@
   --accent-rose-glow: rgba(238, 120, 144, 0.18);
   --accent-amber: #e8ae4f;
   --accent-amber-glow: rgba(232, 174, 79, 0.18);
+  --category-cashflow: #177c57;
+  --category-retirement: #75408a;
+  --category-tax: #97334d;
+  --category-risk: #aa3030;
 
   --shadow-premium: 0 18px 46px -22px rgba(65, 88, 130, 0.42), 0 4px 18px rgba(123, 135, 155, 0.12);
 }
@@ -1504,6 +1512,85 @@ tr:hover td {
   border: 1px solid var(--border-light);
   border-radius: 7px;
   background: var(--bg-surface-solid);
+}
+
+.setting-group {
+  --category-color: var(--color-text-primary);
+  min-width: 0;
+  margin: 0 0 1rem;
+  padding: 0.95rem 0.9rem 0.05rem;
+  border: 1px solid var(--border-light);
+  border-inline-start: 3px solid var(--category-color);
+  border-radius: 7px;
+  background: var(--bg-surface-solid);
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.setting-group-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.8rem;
+}
+
+.setting-group-title {
+  min-width: 0;
+  color: var(--category-color);
+  font-family: var(--font-display);
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.setting-status {
+  min-width: 4.8rem;
+  padding: 0.18rem 0.45rem;
+  border: 1px solid var(--category-color);
+  border-radius: 5px;
+  color: var(--category-color);
+  background: var(--bg-surface-solid);
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.category-cashflow { --category-color: var(--category-cashflow); }
+.category-retirement { --category-color: var(--category-retirement); }
+.category-tax { --category-color: var(--category-tax); }
+.category-risk { --category-color: var(--category-risk); }
+
+.setting-group.is-disabled,
+.setting-subgroup.is-disabled {
+  --category-color: var(--color-text-muted);
+  background: var(--bg-main);
+}
+
+.setting-group.is-disabled [data-dependent-field],
+.setting-subgroup.is-disabled [data-dependent-field] {
+  opacity: 0.68;
+}
+
+.setting-group [data-dependent-control]:disabled,
+.setting-subgroup [data-dependent-control]:disabled {
+  cursor: not-allowed;
+  color: var(--color-text-secondary);
+  -webkit-text-fill-color: var(--color-text-secondary);
+  background-color: var(--bg-panel);
+  border-color: var(--border-light);
+}
+
+.setting-subgroup {
+  min-width: 0;
+  transition: opacity 0.2s ease, border-color 0.2s ease;
+}
+
+.setting-subgroup-title {
+  margin-bottom: 0.7rem;
+  color: var(--category-color);
+  font-size: 0.72rem;
+  font-weight: 700;
 }
 
 .conditional-options[hidden],

@@ -1,5 +1,5 @@
 // app.js
-// V3.52: add reliability contracts and a shared contextual help system.
+// V3.53: add progressive input states and category-based visual grouping.
 
 // Default portfolio assets & weights requested by the user
 const DEFAULT_PORTFOLIO = [
@@ -30,6 +30,7 @@ const CONTROL_HELP_KEYS = Object.freeze({
   cashflowCurrency: 'cashflowCurrency',
   inflationAdjusted: 'inflationAdjusted',
   inflationRate: 'inflationRate',
+  goalEnabled: 'goalAmountKrw',
   goalAmountKrw: 'goalAmountKrw',
   retirementEnabled: 'retirementEnabled',
   retirementStartYear: 'retirementStartYear',
@@ -108,19 +109,26 @@ const elements = {
   simulationModel: document.getElementById('simulationModel'),
   simulationSeed: document.getElementById('simulationSeed'),
   usdKrwRate: document.getElementById('usdKrwRate'),
+  cashflowSettings: document.getElementById('cashflowSettings'),
   stressMode: document.getElementById('stressMode'),
+  stressSettings: document.getElementById('stressSettings'),
+  recurringStressOptions: document.getElementById('recurringStressOptions'),
   crashTicker: document.getElementById('crashTicker'),
   crashIntervalYears: document.getElementById('crashIntervalYears'),
   crashDropPct: document.getElementById('crashDropPct'),
   returnHaircut: document.getElementById('returnHaircut'),
   volatilityMultiplier: document.getElementById('volatilityMultiplier'),
+  goalEnabled: document.getElementById('goalEnabled'),
+  goalSettings: document.getElementById('goalSettings'),
   goalAmountKrw: document.getElementById('goalAmountKrw'),
   retirementEnabled: document.getElementById('retirementEnabled'),
+  retirementSettings: document.getElementById('retirementSettings'),
   retirementOptions: document.getElementById('retirementOptions'),
   retirementStartYear: document.getElementById('retirementStartYear'),
   retirementWithdrawalKrw: document.getElementById('retirementWithdrawalKrw'),
   retirementInflationAdjusted: document.getElementById('retirementInflationAdjusted'),
   taxEnabled: document.getElementById('taxEnabled'),
+  taxSettings: document.getElementById('taxSettings'),
   taxOptions: document.getElementById('taxOptions'),
   taxRate: document.getElementById('taxRate'),
   historicalStressOptions: document.getElementById('historicalStressOptions'),
@@ -224,6 +232,7 @@ window.addEventListener('DOMContentLoaded', () => {
   
   elements.cashflowType.addEventListener('change', handleCashflowTypeChange);
   elements.stressMode?.addEventListener('change', updateAdvancedOptionState);
+  elements.goalEnabled?.addEventListener('change', updateAdvancedOptionState);
   elements.retirementEnabled?.addEventListener('change', updateAdvancedOptionState);
   elements.taxEnabled?.addEventListener('change', updateAdvancedOptionState);
   elements.simulationModel?.addEventListener('change', () => {
@@ -256,7 +265,7 @@ window.addEventListener('DOMContentLoaded', () => {
     elements.riskFreeRate, elements.percentileIntervals, elements.simRunsCount,
     elements.stressMode, elements.crashTicker, elements.crashIntervalYears,
     elements.crashDropPct, elements.returnHaircut, elements.volatilityMultiplier,
-    elements.usdKrwRate, elements.cashflowCurrency, elements.goalAmountKrw,
+    elements.usdKrwRate, elements.cashflowCurrency, elements.goalEnabled, elements.goalAmountKrw,
     elements.retirementEnabled, elements.retirementStartYear, elements.retirementWithdrawalKrw,
     elements.retirementInflationAdjusted, elements.taxEnabled, elements.taxRate,
     elements.historicalCrisisPreset, elements.historicalCrisisStartYear]
@@ -660,35 +669,54 @@ function handlePortfolioBToggle() {
   resetCalibrationState();
 }
 
-// Handle cashflow inputs visibility
-function handleCashflowTypeChange() {
-  const type = elements.cashflowType.value;
-  if (type === 'none') {
-    elements.cashflowAmount.disabled = true;
-    elements.cashflowFreq.disabled = true;
-    elements.cashflowAmount.style.opacity = '0.5';
-    elements.cashflowFreq.style.opacity = '0.5';
-  } else {
-    elements.cashflowAmount.disabled = false;
-    elements.cashflowFreq.disabled = false;
-    elements.cashflowAmount.style.opacity = '1';
-    elements.cashflowFreq.style.opacity = '1';
-    elements.cashflowAmountLabel.innerText = type === 'contribute' ? '추가 납입액' : '정기 인출액';
+function setSettingGroupState(group, enabled, statusText) {
+  if (!group) return;
+  group.classList.toggle('is-active', enabled);
+  group.classList.toggle('is-disabled', !enabled);
+  group.setAttribute('data-setting-enabled', String(enabled));
+  if (group.classList.contains('setting-subgroup')) {
+    group.setAttribute('aria-disabled', String(!enabled));
+  }
+  group.querySelectorAll('[data-dependent-region]').forEach(region => {
+    region.setAttribute('aria-disabled', String(!enabled));
+  });
+  group.querySelectorAll('[data-dependent-control]').forEach(control => {
+    control.disabled = !enabled;
+  });
+  const status = group.querySelector('[data-setting-status]');
+  if (status) status.textContent = statusText;
+}
+
+function updateProgressiveInputState() {
+  const cashflowType = elements.cashflowType?.value || 'none';
+  const cashflowEnabled = cashflowType !== 'none';
+  const goalEnabled = elements.goalEnabled?.value === 'yes';
+  const retirementEnabled = elements.retirementEnabled?.value === 'yes';
+  const taxEnabled = elements.taxEnabled?.value === 'yes';
+  const stressMode = elements.stressMode?.value || 'none';
+
+  setSettingGroupState(elements.cashflowSettings, cashflowEnabled, cashflowEnabled ? '사용 중' : '사용 안 함');
+  setSettingGroupState(elements.goalSettings, goalEnabled, goalEnabled ? '사용 중' : '사용 안 함');
+  setSettingGroupState(elements.retirementSettings, retirementEnabled, retirementEnabled ? '사용 중' : '사용 안 함');
+  setSettingGroupState(elements.taxSettings, taxEnabled, taxEnabled ? '사용 중' : '사용 안 함');
+  setSettingGroupState(elements.stressSettings, stressMode !== 'none',
+    stressMode === 'recurring' ? '주기적 폭락' : stressMode === 'historical' ? '역사적 위기' : '사용 안 함');
+  setSettingGroupState(elements.recurringStressOptions, stressMode === 'recurring',
+    stressMode === 'recurring' ? '사용 중' : '사용 안 함');
+  setSettingGroupState(elements.historicalStressOptions, stressMode === 'historical',
+    stressMode === 'historical' ? '사용 중' : '사용 안 함');
+
+  if (elements.cashflowAmountLabel && cashflowEnabled) {
+    elements.cashflowAmountLabel.innerText = cashflowType === 'contribute' ? '추가 납입액' : '정기 인출액';
   }
 }
 
+function handleCashflowTypeChange() {
+  updateProgressiveInputState();
+}
+
 function updateAdvancedOptionState() {
-  const mode = elements.stressMode?.value || 'none';
-  const enabled = mode === 'recurring';
-  [elements.crashTicker, elements.crashIntervalYears, elements.crashDropPct].forEach(control => {
-    if (!control) return;
-    control.disabled = !enabled;
-    control.style.opacity = enabled ? '1' : '0.55';
-  });
-  document.querySelectorAll('.crash-options').forEach(row => row.hidden = !enabled);
-  if (elements.historicalStressOptions) elements.historicalStressOptions.hidden = mode !== 'historical';
-  if (elements.retirementOptions) elements.retirementOptions.hidden = elements.retirementEnabled?.value !== 'yes';
-  if (elements.taxOptions) elements.taxOptions.hidden = elements.taxEnabled?.value !== 'yes';
+  updateProgressiveInputState();
 }
 
 // Render inputs list for tickers
@@ -2050,9 +2078,10 @@ function buildStressSettings(crashSettings) {
 }
 
 function buildAdvancedSettings() {
+  const goalEnabled = elements.goalEnabled?.value === 'yes';
   return {
-    cashflowCurrency: elements.cashflowCurrency?.value || 'USD',
-    goalAmountKrw: Math.max(0, parseFloat(elements.goalAmountKrw?.value) || 0),
+    cashflowCurrency: elements.cashflowType?.value === 'none' ? 'USD' : (elements.cashflowCurrency?.value || 'USD'),
+    goalAmountKrw: goalEnabled ? Math.max(0, parseFloat(elements.goalAmountKrw?.value) || 0) : 0,
     retirementSettings: {
       enabled: elements.retirementEnabled?.value === 'yes',
       startYear: Math.max(0, parseInt(elements.retirementStartYear?.value, 10) || 0),
@@ -2842,8 +2871,8 @@ function downloadJSONState() {
   if (!state.simulationResults) return;
   
   const backup = {
-    version: 'V3.52',
-    schemaVersion: 3.5,
+    version: 'V3.53',
+    schemaVersion: 3.6,
     portfolio: state.portfolios.A,
     portfolios: state.portfolios,
     portfolioBEnabled: state.portfolioBEnabled,
@@ -2854,6 +2883,10 @@ function downloadJSONState() {
     historicalGrossReturnRows: state.historicalGrossReturnRows,
     alignedDates: state.alignedDates,
     historicalCoverage: state.historicalCoverage,
+    uiSettings: {
+      goalEnabled: elements.goalEnabled?.value || 'yes',
+      goalAmountKrw: Math.max(0, parseFloat(elements.goalAmountKrw?.value) || 0)
+    },
     results: state.simulationResults,
     timestamp: new Date().toISOString()
   };
@@ -2894,6 +2927,7 @@ function applyImportedSettings(settings) {
     [elements.crashDropPct, settings.crashDropPct],
     [elements.returnHaircut, settings.returnHaircut],
     [elements.volatilityMultiplier, settings.volatilityMultiplier],
+    [elements.goalEnabled, settings.goalEnabled || (settings.goalAmountKrw > 0 ? 'yes' : 'no')],
     [elements.goalAmountKrw, settings.goalAmountKrw || 0],
     [elements.retirementEnabled, settings.retirementSettings?.enabled ? 'yes' : 'no'],
     [elements.retirementStartYear, settings.retirementSettings?.startYear],
@@ -2965,7 +2999,7 @@ async function importJSONState(event) {
     state.simulationResults = backup.results;
 
     renderTickers();
-    applyImportedSettings(backup.results.settings);
+    applyImportedSettings({ ...backup.results.settings, ...backup.uiSettings });
     updateAllocationTotal();
     updateAllocationPieChart();
     renderParametersTable();

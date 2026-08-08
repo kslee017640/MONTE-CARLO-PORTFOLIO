@@ -1,4 +1,4 @@
-// V3.52 static contracts for browser DOM bindings and deployment metadata.
+// V3.53 static contracts for progressive inputs and deployment metadata.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -32,10 +32,28 @@ const legacyHelpTargets = matches(html, /data-help-target=["']([^"']+)["']/g);
 const missingHelpTargets = legacyHelpTargets.filter(id => !htmlIds.includes(id));
 assert.deepEqual(missingHelpTargets, [], `missing legacy help targets: ${missingHelpTargets.join(', ')}`);
 
-assert.match(html, /<span>V3\.52<\/span>/, 'visible version must be V3.52');
-assert.match(html, /styles\.css\?v=3\.52\.2/, 'stylesheet cache key must be V3.52.2');
-assert.match(html, /app\.js\?v=3\.52\.4/, 'app cache key must be V3.52.4');
-assert.match(app, /version:\s*'V3\.52'/, 'JSON backup version must be V3.52');
+assert.match(html, /<span>V3\.53<\/span>/, 'visible version must be V3.53');
+assert.match(html, /styles\.css\?v=3\.53\.0/, 'stylesheet cache key must be V3.53.0');
+assert.match(html, /app\.js\?v=3\.53\.0/, 'app cache key must be V3.53.0');
+assert.match(app, /version:\s*'V3\.53'/, 'JSON backup version must be V3.53');
+
+for (const id of [
+  'goalEnabled', 'cashflowSettings', 'goalSettings', 'retirementSettings',
+  'taxSettings', 'stressSettings', 'recurringStressOptions'
+]) {
+  assert.ok(htmlIds.includes(id), `missing progressive setting DOM id: ${id}`);
+}
+assert.match(html, /class="[^"]*setting-group[^"]*category-cashflow/, 'cashflow category class required');
+assert.match(html, /data-setting-status/, 'setting status text required');
+assert.match(app, /function setSettingGroupState\(group, enabled, statusText\)/, 'shared setting state helper required');
+assert.match(app, /elements\.goalEnabled\?\.value === 'yes'/, 'goal enabled state must be explicit');
+assert.match(app, /goalAmountKrw:\s*goalEnabled\s*\?/, 'disabled goal must be excluded from calculations');
+for (const selector of [
+  '.setting-group.is-disabled', '.category-cashflow', '.category-retirement',
+  '.category-tax', '.category-risk'
+]) {
+  assert.ok(css.includes(selector), `missing progressive setting style: ${selector}`);
+}
 
 for (const id of [
   'btnOpenGlossary', 'helpGlossaryModal', 'btnCloseGlossary', 'helpGlossarySearch',
@@ -50,7 +68,7 @@ const mappedHelpControls = matches(helpMapBlock[1], /^\s*([A-Za-z_$][\w$]*)\s*:/
 for (const id of [
   'historicalPeriod', 'initialAmount', 'usdKrwRate', 'simulationSeed', 'cashflowType',
   'cashflowAmount', 'cashflowFreq', 'cashflowCurrency', 'inflationAdjusted', 'inflationRate',
-  'goalAmountKrw', 'retirementEnabled', 'retirementStartYear', 'retirementWithdrawalKrw',
+  'goalEnabled', 'goalAmountKrw', 'retirementEnabled', 'retirementStartYear', 'retirementWithdrawalKrw',
   'retirementInflationAdjusted', 'taxEnabled', 'taxRate', 'simulationPeriod', 'rebalanceFreq', 'riskFreeRate',
   'percentileIntervals', 'simRunsCount', 'simulationModel', 'stressMode', 'crashTicker',
   'crashIntervalYears', 'historicalCrisisPreset', 'historicalCrisisStartYear',
@@ -59,7 +77,7 @@ for (const id of [
   assert.ok(mappedHelpControls.includes(id), `missing control help mapping: ${id}`);
 }
 
-assert.match(html, /help-content\.js\?v=3\.52\.1/, 'help registry must load before app.js');
+assert.match(html, /help-content\.js\?v=3\.53\.0/, 'help registry must load before app.js');
 
 const metricsMapBlock = app.match(/const metricsMap = \[([\s\S]*?)\n\s*\];/);
 assert.ok(metricsMapBlock, 'metricsMap must exist');
