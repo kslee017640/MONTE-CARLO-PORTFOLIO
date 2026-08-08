@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- V3.40: per-ticker expense ratios and configurable USD/KRW conversion. -->
+<!-- V3.50: A/B portfolio comparison with goal, retirement, tax, and crisis scenarios. -->
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Monte Carlo">
   <!-- Tailwind is avoided as per guidelines; custom stylesheet used -->
-  <link rel="stylesheet" href="styles.css?v=3.40">
+  <link rel="stylesheet" href="styles.css?v=3.50.3">
   <script>
     if (location.protocol !== 'file:') {
       document.write('<link rel="manifest" href="manifest.webmanifest">');
@@ -50,7 +50,7 @@
         <h1>Monte Carlo Portfolio Simulator</h1>
         <p>과거 데이터 기반 자산별 모수 추출 및 상관관계 반영 다차원 가격 예측 시뮬레이션</p>
         <div class="app-meta">
-          <span>V3.40</span>
+          <span>V3.50</span>
           <span>Designed by KS with Codex</span>
         </div>
       </div>
@@ -86,6 +86,16 @@
           </div>
 
           <div class="section-title-small">포트폴리오 자산 비중</div>
+          <div class="portfolio-compare-controls">
+            <div class="segmented-control" aria-label="편집할 포트폴리오 선택">
+              <button type="button" class="segment-btn active" id="btnPortfolioA" data-portfolio-id="A">포트폴리오 A</button>
+              <button type="button" class="segment-btn" id="btnPortfolioB" data-portfolio-id="B" disabled>포트폴리오 B</button>
+            </div>
+            <label class="switch-label" for="enablePortfolioB">
+              <input type="checkbox" id="enablePortfolioB">
+              <span>B 비교 사용</span>
+            </label>
+          </div>
           <p class="panel-subtitle expense-ratio-note">비중과 연간 운용보수를 티커별로 설정합니다. 기본 ETF 보수는 2026-07-12 기준 공식 순비용률이며 임의 티커는 0%로 추가됩니다.</p>
           
           <div class="ticker-list" id="tickerListContainer">
@@ -137,7 +147,7 @@
             </div>
           </div>
 
-          <div class="form-row">
+          <div class="form-row cashflow-input-row">
             <div class="form-group">
               <div class="label-with-help">
                 <label for="usdKrwRate">달러 환율 (USD/KRW)</label>
@@ -187,6 +197,13 @@
                 <option value="annually">매년 (Annually)</option>
               </select>
             </div>
+            <div class="form-group">
+              <label for="cashflowCurrency">금액 통화</label>
+              <select id="cashflowCurrency">
+                <option value="USD" selected>달러 (USD)</option>
+                <option value="KRW">원화 (KRW)</option>
+              </select>
+            </div>
           </div>
 
           <div class="form-row">
@@ -201,6 +218,77 @@
               <label for="inflationRate">예상 물가상승률 (연)</label>
               <div class="input-container input-with-suffix">
                 <input type="number" id="inflationRate" value="5.0" min="0" max="20" step="0.1">
+                <span class="suffix">%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="section-title-small">목표·은퇴·세금 설정</div>
+
+          <div class="form-group">
+            <div class="label-with-help">
+              <label for="goalAmountKrw">목표 자산액</label>
+              <button type="button" class="help-btn" aria-expanded="false" data-help-target="helpGoalAmount">?</button>
+            </div>
+            <div id="helpGoalAmount" class="help-text">종료 시점과 기간 중 한 번이라도 이 원화 목표에 도달할 확률을 명목·실질 기준으로 각각 계산합니다. 0원은 목표 분석을 끕니다.</div>
+            <div class="input-container input-with-suffix">
+              <input type="number" id="goalAmountKrw" value="1000000000" min="0" step="10000000">
+              <span class="suffix">원</span>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="retirementEnabled">은퇴 인출 분석</label>
+              <select id="retirementEnabled">
+                <option value="no" selected>사용 안 함</option>
+                <option value="yes">사용함</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="taxEnabled">간편 세후 계산</label>
+              <select id="taxEnabled">
+                <option value="no" selected>사용 안 함</option>
+                <option value="yes">사용함</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="retirementOptions" class="conditional-options" hidden>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="retirementStartYear">은퇴 시작</label>
+                <div class="input-container input-with-suffix">
+                  <input type="number" id="retirementStartYear" value="10" min="0" max="39" step="1">
+                  <span class="suffix">년 후</span>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="retirementWithdrawalKrw">첫해 연간 인출액</label>
+                <div class="input-container input-with-suffix">
+                  <input type="number" id="retirementWithdrawalKrw" value="60000000" min="0" step="1000000">
+                  <span class="suffix">원</span>
+                </div>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="retirementInflationAdjusted">은퇴 인출액 물가연동</label>
+              <select id="retirementInflationAdjusted">
+                <option value="yes" selected>매년 물가만큼 증액</option>
+                <option value="no">고정 금액</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="taxOptions" class="conditional-options" hidden>
+            <div class="form-group">
+              <div class="label-with-help">
+                <label for="taxRate">이익 적용 세율</label>
+                <button type="button" class="help-btn" aria-expanded="false" data-help-target="helpTaxRate">?</button>
+              </div>
+              <div id="helpTaxRate" class="help-text">원금과 납입금은 제외하고 인출·최종 평가 시 이익 부분에만 적용하는 간편 추정 세율입니다. 국가별 공제나 손익통산은 반영하지 않습니다.</div>
+              <div class="input-container input-with-suffix">
+                <input type="number" id="taxRate" value="22" min="0" max="60" step="0.1">
                 <span class="suffix">%</span>
               </div>
             </div>
@@ -280,15 +368,16 @@
 
           <div class="form-group">
             <div class="label-with-help">
-              <label for="crashEnabled">폭락장 반영</label>
+              <label for="stressMode">시장 충격 방식</label>
               <button type="button" class="help-btn" aria-expanded="false" data-help-target="helpCrashModel">?</button>
             </div>
             <div id="helpCrashModel" class="help-text">
               설정한 주기를 평균 발생 간격으로 사용해 폭락 시점을 경로마다 무작위로 적용합니다. 다른 자산은 1단계에서 계산한 상관계수만큼 충격을 일부 반영합니다. Bootstrap에는 과거 폭락이 이미 포함될 수 있으므로 중복 반영 가능성을 고려하세요.
             </div>
-            <select id="crashEnabled">
-              <option value="no" selected>반영 안 함</option>
-              <option value="yes">반영함</option>
+            <select id="stressMode">
+              <option value="none" selected>반영 안 함</option>
+              <option value="recurring">반복 폭락</option>
+              <option value="historical">역사적 위기 1회 재현</option>
             </select>
           </div>
 
@@ -302,6 +391,26 @@
               <div class="input-container input-with-suffix">
                 <input type="number" id="crashIntervalYears" value="7" min="1" max="50" step="1">
                 <span class="suffix">년</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="historicalStressOptions" class="conditional-options" hidden>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="historicalCrisisPreset">역사적 위기</label>
+                <select id="historicalCrisisPreset">
+                  <option value="dotcom">닷컴 버블</option>
+                  <option value="gfc" selected>글로벌 금융위기</option>
+                  <option value="covid">코로나 급락</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="historicalCrisisStartYear">위기 시작</label>
+                <div class="input-container input-with-suffix">
+                  <input type="number" id="historicalCrisisStartYear" value="3" min="1" max="40" step="1">
+                  <span class="suffix">년차</span>
+                </div>
               </div>
             </div>
           </div>
@@ -495,6 +604,12 @@
             </div>
           </div>
 
+          <div id="comparisonSummary" class="comparison-summary" hidden></div>
+          <div id="portfolioResultTabs" class="segmented-control result-tabs" hidden>
+            <button type="button" class="segment-btn active" data-result-portfolio="A">A 상세</button>
+            <button type="button" class="segment-btn" data-result-portfolio="B">B 상세</button>
+          </div>
+
           <!-- Charts Display -->
           <div class="charts-grid" style="margin-bottom: 2rem;">
             <!-- Line Chart Area -->
@@ -608,6 +723,6 @@
   </div>
 
   <!-- Javascript Logic -->
-  <script src="app.js?v=3.40"></script>
+  <script src="app.js?v=3.50.3"></script>
 </body>
 </html>

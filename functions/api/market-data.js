@@ -1,4 +1,4 @@
-// V3.40 Cloudflare Pages Function: allowlisted market-data proxy.
+// V3.50 Cloudflare Pages Function: allowlisted market-data proxy.
 const RESPONSE_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Cache-Control': 'public, max-age=900',
@@ -32,7 +32,7 @@ export async function onRequestGet(context) {
 
   try {
     const upstream = await fetch(upstreamUrl, {
-      headers: { 'User-Agent': 'Mozilla/5.0 KS-Monte-Carlo/3.40' }
+      headers: { 'User-Agent': 'Mozilla/5.0 KS-Monte-Carlo/3.50' }
     });
     if (!upstream.ok) {
       return new Response(`Upstream error ${upstream.status}`, { status: 502, headers: RESPONSE_HEADERS });

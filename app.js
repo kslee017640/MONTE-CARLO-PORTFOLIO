@@ -1,5 +1,5 @@
 // app.js
-// V3.40: per-ticker expense ratios and configurable USD/KRW conversion.
+// V3.50: A/B portfolio comparison with goal, retirement, tax, and crisis scenarios.
 
 // Default portfolio assets & weights requested by the user
 const DEFAULT_PORTFOLIO = [
@@ -21,7 +21,15 @@ const HISTORICAL_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 // App State
 let state = {
-  portfolio: DEFAULT_PORTFOLIO.map(asset => ({ ...asset })),
+  portfolios: {
+    A: DEFAULT_PORTFOLIO.map(asset => ({ ...asset })),
+    B: DEFAULT_PORTFOLIO.map(asset => ({ ...asset }))
+  },
+  portfolio: null,
+  activePortfolioId: 'A',
+  resultPortfolioId: 'A',
+  portfolioBEnabled: false,
+  assetUniverse: [],
   historicalPrices: {}, // ticker -> { dates: [], prices: [] }
   historicalCoverage: {}, // ticker -> { availableYears, requestedYears, insufficient }
   calibratedParams: {}, // ticker -> { cagr: num, vol: num, sharpe: num, startDate: str, endDate: str }
@@ -34,6 +42,7 @@ let state = {
   manualModeActive: false,
   worker: null
 };
+state.portfolio = state.portfolios.A;
 
 // Chart.js Instances
 let allocationPieChart = null;
@@ -47,6 +56,7 @@ const elements = {
   cashflowType: document.getElementById('cashflowType'),
   cashflowAmount: document.getElementById('cashflowAmount'),
   cashflowFreq: document.getElementById('cashflowFreq'),
+  cashflowCurrency: document.getElementById('cashflowCurrency'),
   cashflowAmountLabel: document.getElementById('cashflowAmountLabel'),
   inflationAdjusted: document.getElementById('inflationAdjusted'),
   inflationRate: document.getElementById('inflationRate'),
@@ -59,12 +69,24 @@ const elements = {
   simulationModel: document.getElementById('simulationModel'),
   simulationSeed: document.getElementById('simulationSeed'),
   usdKrwRate: document.getElementById('usdKrwRate'),
-  crashEnabled: document.getElementById('crashEnabled'),
+  stressMode: document.getElementById('stressMode'),
   crashTicker: document.getElementById('crashTicker'),
   crashIntervalYears: document.getElementById('crashIntervalYears'),
   crashDropPct: document.getElementById('crashDropPct'),
   returnHaircut: document.getElementById('returnHaircut'),
   volatilityMultiplier: document.getElementById('volatilityMultiplier'),
+  goalAmountKrw: document.getElementById('goalAmountKrw'),
+  retirementEnabled: document.getElementById('retirementEnabled'),
+  retirementOptions: document.getElementById('retirementOptions'),
+  retirementStartYear: document.getElementById('retirementStartYear'),
+  retirementWithdrawalKrw: document.getElementById('retirementWithdrawalKrw'),
+  retirementInflationAdjusted: document.getElementById('retirementInflationAdjusted'),
+  taxEnabled: document.getElementById('taxEnabled'),
+  taxOptions: document.getElementById('taxOptions'),
+  taxRate: document.getElementById('taxRate'),
+  historicalStressOptions: document.getElementById('historicalStressOptions'),
+  historicalCrisisPreset: document.getElementById('historicalCrisisPreset'),
+  historicalCrisisStartYear: document.getElementById('historicalCrisisStartYear'),
   modelCalibrationPanel: document.getElementById('modelCalibrationPanel'),
   modelCalibrationSummary: document.getElementById('modelCalibrationSummary'),
   modelCalibrationStats: document.getElementById('modelCalibrationStats'),
@@ -76,6 +98,9 @@ const elements = {
   allocationTotalVal: document.getElementById('allocationTotalVal'),
   allocationProgressFill: document.getElementById('allocationProgressFill'),
   allocationTotalBar: document.getElementById('allocationTotalBar'),
+  btnPortfolioA: document.getElementById('btnPortfolioA'),
+  btnPortfolioB: document.getElementById('btnPortfolioB'),
+  enablePortfolioB: document.getElementById('enablePortfolioB'),
   
   btnReset: document.getElementById('btnReset'),
   btnLoadDefaults: document.getElementById('btnLoadDefaults'),
@@ -97,6 +122,8 @@ const elements = {
   summaryTableHeaderRow: document.getElementById('summaryTableHeaderRow'),
   summaryTableBody: document.getElementById('summaryTableBody'),
   resultsDescriptionText: document.getElementById('resultsDescriptionText'),
+  comparisonSummary: document.getElementById('comparisonSummary'),
+  portfolioResultTabs: document.getElementById('portfolioResultTabs'),
   
   chkLogScale: document.getElementById('chkLogScale'),
   chkInflationAdjusted: document.getElementById('chkInflationAdjusted'),
@@ -143,12 +170,17 @@ window.addEventListener('DOMContentLoaded', () => {
   });
   elements.btnLoadDefaults.addEventListener('click', loadDefaults);
   elements.btnReset.addEventListener('click', resetPortfolio);
+  elements.btnPortfolioA?.addEventListener('click', () => switchPortfolioEditor('A'));
+  elements.btnPortfolioB?.addEventListener('click', () => switchPortfolioEditor('B'));
+  elements.enablePortfolioB?.addEventListener('change', handlePortfolioBToggle);
   elements.btnThemeToggle?.addEventListener('click', toggleTheme);
   elements.btnCalibrate.addEventListener('click', calibrateParameters);
   elements.btnRunSimulation.addEventListener('click', runMonteCarlo);
   
   elements.cashflowType.addEventListener('change', handleCashflowTypeChange);
-  elements.crashEnabled?.addEventListener('change', updateCrashOptionState);
+  elements.stressMode?.addEventListener('change', updateAdvancedOptionState);
+  elements.retirementEnabled?.addEventListener('change', updateAdvancedOptionState);
+  elements.taxEnabled?.addEventListener('change', updateAdvancedOptionState);
   elements.simulationModel?.addEventListener('change', () => {
     if (state.historicalReturnRows.length > 0) calibrateModelToHistoricalPeriod();
     invalidateSimulationResults();
@@ -168,6 +200,7 @@ window.addEventListener('DOMContentLoaded', () => {
   
   elements.chkLogScale.addEventListener('change', updateProjectionChart);
   elements.chkInflationAdjusted.addEventListener('change', updateProjectionChart);
+  elements.portfolioResultTabs?.addEventListener('click', handleResultPortfolioTab);
   
   elements.btnDownloadCSV.addEventListener('click', downloadCSV);
   elements.btnDownloadJSON.addEventListener('click', downloadJSONState);
@@ -176,9 +209,13 @@ window.addEventListener('DOMContentLoaded', () => {
   [elements.initialAmount, elements.cashflowType, elements.cashflowAmount, elements.cashflowFreq,
     elements.inflationAdjusted, elements.inflationRate, elements.simulationPeriod,
     elements.riskFreeRate, elements.percentileIntervals, elements.simRunsCount,
-    elements.crashEnabled, elements.crashTicker, elements.crashIntervalYears,
+    elements.stressMode, elements.crashTicker, elements.crashIntervalYears,
     elements.crashDropPct, elements.returnHaircut, elements.volatilityMultiplier,
-    elements.usdKrwRate].forEach(control => control?.addEventListener('change', invalidateSimulationResults));
+    elements.usdKrwRate, elements.cashflowCurrency, elements.goalAmountKrw,
+    elements.retirementEnabled, elements.retirementStartYear, elements.retirementWithdrawalKrw,
+    elements.retirementInflationAdjusted, elements.taxEnabled, elements.taxRate,
+    elements.historicalCrisisPreset, elements.historicalCrisisStartYear]
+    .forEach(control => control?.addEventListener('change', invalidateSimulationResults));
   
   // Modal handlers
   elements.btnCloseModal.addEventListener('click', closeModal);
@@ -193,7 +230,7 @@ window.addEventListener('DOMContentLoaded', () => {
   setupHelpToggles();
 
   handleCashflowTypeChange();
-  updateCrashOptionState();
+  updateAdvancedOptionState();
   applyTheme(getSavedTheme());
   initAllocationPieChart();
 
@@ -272,7 +309,8 @@ function setupHelpToggles() {
 
 // Reset Portfolio
 function resetPortfolio() {
-  state.portfolio = [];
+  state.portfolios[state.activePortfolioId] = [];
+  state.portfolio = state.portfolios[state.activePortfolioId];
   renderTickers();
   updateCrashTickerOptions();
   updateAllocationTotal();
@@ -282,7 +320,8 @@ function resetPortfolio() {
 
 // Load default portfolio
 function loadDefaults() {
-  state.portfolio = DEFAULT_PORTFOLIO.map(asset => ({ ...asset }));
+  state.portfolios[state.activePortfolioId] = DEFAULT_PORTFOLIO.map(asset => ({ ...asset }));
+  state.portfolio = state.portfolios[state.activePortfolioId];
   renderTickers();
   updateCrashTickerOptions();
   updateAllocationTotal();
@@ -300,6 +339,7 @@ function resetCalibrationState() {
   state.alignedPrices = {};
   state.historicalReturnRows = [];
   state.historicalGrossReturnRows = [];
+  state.assetUniverse = [];
   state.simulationResults = null;
   state.manualModeActive = false;
   elements.manualDataEditor.classList.remove('active');
@@ -348,6 +388,53 @@ function invalidateSimulationResults() {
   elements.statusText.innerText = '2단계 입력값이 변경되었습니다. 시뮬레이션을 다시 실행해주세요.';
 }
 
+function getActivePortfolios() {
+  const items = [{ id: 'A', assets: state.portfolios.A }];
+  if (state.portfolioBEnabled) items.push({ id: 'B', assets: state.portfolios.B });
+  return items;
+}
+
+function getAssetUniverse() {
+  const byTicker = new Map();
+  getActivePortfolios().forEach(portfolio => {
+    portfolio.assets.forEach(asset => {
+      if (!byTicker.has(asset.ticker)) {
+        const known = DEFAULT_PORTFOLIO.find(item => item.ticker === asset.ticker);
+        byTicker.set(asset.ticker, { ...asset, allocation: 0, expenseRatio: known?.expenseRatio ?? asset.expenseRatio ?? 0 });
+      }
+    });
+  });
+  return Array.from(byTicker.values());
+}
+
+function getCalibrationPortfolio() {
+  return state.assetUniverse.length ? state.assetUniverse : getAssetUniverse();
+}
+
+function mapPortfolioToUniverse(assets, universe = getCalibrationPortfolio()) {
+  const byTicker = new Map(assets.map(asset => [asset.ticker, asset]));
+  return universe.map(asset => (byTicker.get(asset.ticker)?.allocation || 0) / 100);
+}
+
+function switchPortfolioEditor(portfolioId) {
+  if (portfolioId === 'B' && !state.portfolioBEnabled) return;
+  state.activePortfolioId = portfolioId;
+  state.portfolio = state.portfolios[portfolioId];
+  elements.btnPortfolioA?.classList.toggle('active', portfolioId === 'A');
+  elements.btnPortfolioB?.classList.toggle('active', portfolioId === 'B');
+  renderTickers();
+  updateAllocationTotal();
+  updateAllocationPieChart();
+}
+
+function handlePortfolioBToggle() {
+  state.portfolioBEnabled = Boolean(elements.enablePortfolioB?.checked);
+  if (elements.btnPortfolioB) elements.btnPortfolioB.disabled = !state.portfolioBEnabled;
+  if (!state.portfolioBEnabled && state.activePortfolioId === 'B') switchPortfolioEditor('A');
+  updateCrashTickerOptions();
+  resetCalibrationState();
+}
+
 // Handle cashflow inputs visibility
 function handleCashflowTypeChange() {
   const type = elements.cashflowType.value;
@@ -365,13 +452,18 @@ function handleCashflowTypeChange() {
   }
 }
 
-function updateCrashOptionState() {
-  const enabled = elements.crashEnabled?.value === 'yes';
+function updateAdvancedOptionState() {
+  const mode = elements.stressMode?.value || 'none';
+  const enabled = mode === 'recurring';
   [elements.crashTicker, elements.crashIntervalYears, elements.crashDropPct].forEach(control => {
     if (!control) return;
     control.disabled = !enabled;
     control.style.opacity = enabled ? '1' : '0.55';
   });
+  document.querySelectorAll('.crash-options').forEach(row => row.hidden = !enabled);
+  if (elements.historicalStressOptions) elements.historicalStressOptions.hidden = mode !== 'historical';
+  if (elements.retirementOptions) elements.retirementOptions.hidden = elements.retirementEnabled?.value !== 'yes';
+  if (elements.taxOptions) elements.taxOptions.hidden = elements.taxEnabled?.value !== 'yes';
 }
 
 // Render inputs list for tickers
@@ -446,15 +538,16 @@ function updateCrashTickerOptions() {
   if (!elements.crashTicker) return;
   const previous = elements.crashTicker.value || 'QQQ';
   elements.crashTicker.innerHTML = '';
-  state.portfolio.forEach(asset => {
+  getAssetUniverse().forEach(asset => {
     const option = document.createElement('option');
     option.value = asset.ticker;
     option.textContent = asset.ticker.replace('-USD', '');
     elements.crashTicker.appendChild(option);
   });
-  if (state.portfolio.some(asset => asset.ticker === previous)) {
+  const universe = getAssetUniverse();
+  if (universe.some(asset => asset.ticker === previous)) {
     elements.crashTicker.value = previous;
-  } else if (state.portfolio.some(asset => asset.ticker === 'QQQ')) {
+  } else if (universe.some(asset => asset.ticker === 'QQQ')) {
     elements.crashTicker.value = 'QQQ';
   }
 }
@@ -732,7 +825,7 @@ function createSyntheticLeveragedResult(ticker, fetchedResults) {
 
   const syntheticPrices = [100];
   const expenseRate = Math.max(0, Math.min(0.2,
-    (state.portfolio.find(asset => asset.ticker === ticker)?.expenseRatio || 0) / 100));
+    (getCalibrationPortfolio().find(asset => asset.ticker === ticker)?.expenseRatio || 0) / 100));
   const dailyFeeFactor = Math.pow(1 - expenseRate, 1 / 252);
   for (let i = 1; i < baseResult.prices.length; i++) {
     const dailyReturn = (baseResult.prices[i] / baseResult.prices[i - 1]) - 1;
@@ -845,13 +938,16 @@ async function fetchTickerHistoricalData(ticker, period) {
 
 // Step 1: Calibrate Parameters from Historical Data
 async function calibrateParameters() {
-  if (state.portfolio.length === 0) {
+  state.assetUniverse = getAssetUniverse();
+  const calibrationPortfolio = getCalibrationPortfolio();
+  if (calibrationPortfolio.length === 0) {
     alert("포트폴리오에 자산이 없습니다.");
     return;
   }
   
-  const total = state.portfolio.reduce((sum, asset) => sum + asset.allocation, 0);
-  if (!isAllocationTotalValid(total)) {
+  const invalidPortfolio = getActivePortfolios().find(portfolio =>
+    !isAllocationTotalValid(portfolio.assets.reduce((sum, asset) => sum + asset.allocation, 0)));
+  if (invalidPortfolio) {
     alert(`포트폴리오 비중 합계가 100%이어야 시뮬레이션을 실행할 수 있습니다. (현재: ${total}%)`);
     // but we can still fetch parameters
   }
@@ -865,12 +961,12 @@ async function calibrateParameters() {
   
   try {
     const fetchedResults = [];
-    for (let i = 0; i < state.portfolio.length; i++) {
-      const asset = state.portfolio[i];
-      const progress = Math.round((i / state.portfolio.length) * 100);
+    for (let i = 0; i < calibrationPortfolio.length; i++) {
+      const asset = calibrationPortfolio[i];
+      const progress = Math.round((i / calibrationPortfolio.length) * 100);
       elements.progressBarFill.style.width = `${progress}%`;
       elements.statusText.innerText = `${asset.ticker} 다운로드 중...`;
-      elements.loadingSubtext.innerText = `${i + 1}/${state.portfolio.length}: ${asset.ticker} 과거 차트 데이터 요청 중입니다. Yahoo가 실패하면 Stooq로 자동 우회합니다.`;
+      elements.loadingSubtext.innerText = `${i + 1}/${calibrationPortfolio.length}: ${asset.ticker} 과거 차트 데이터 요청 중입니다. Yahoo가 실패하면 Stooq로 자동 우회합니다.`;
       let data;
       try {
         data = await fetchTickerHistoricalData(asset.ticker, period);
@@ -990,7 +1086,7 @@ function alignDatesAndPrices() {
 
 // Calculate parameters (Returns, Volatilities, Correlation matrix)
 function calculateStatistics() {
-  const tickers = state.portfolio.map(a => a.ticker);
+  const tickers = getCalibrationPortfolio().map(a => a.ticker);
   const N = state.alignedDates.length;
   if (N <= 1) return;
   
@@ -1007,7 +1103,7 @@ function calculateStatistics() {
     const logRets = new Float64Array(N - 1);
     const grossLogRets = new Float64Array(N - 1);
     const expenseRate = Math.max(0, Math.min(0.2,
-      (state.portfolio.find(asset => asset.ticker === ticker)?.expenseRatio || 0) / 100));
+      (getCalibrationPortfolio().find(asset => asset.ticker === ticker)?.expenseRatio || 0) / 100));
     const dailyFeeLog = Math.log(1 - expenseRate) / 252;
     let sum = 0;
     
@@ -1086,7 +1182,7 @@ function calculateStatistics() {
   // 3. Store calibrated parameters
   const riskFreeRateVal = parseFloat(elements.riskFreeRate.value) / 100;
   
-  state.portfolio.forEach(asset => {
+  getCalibrationPortfolio().forEach(asset => {
     const t = asset.ticker;
     const annualVol = stdDevs[t] * Math.sqrt(252);
     const netCagr = cagrVals[t];
@@ -1174,7 +1270,7 @@ function shouldRebalance(periodIndex, frequency, periodsPerYear) {
 function getHistoricalPortfolioMetrics(returnRows = state.historicalReturnRows) {
   if (returnRows.length < 30) return null;
 
-  const allocations = state.portfolio.map(asset => asset.allocation / 100);
+  const allocations = mapPortfolioToUniverse(state.portfolios.A);
   const assetValues = Float64Array.from(allocations);
   const values = [1];
   const rebalanceFrequency = elements.rebalanceFreq.value;
@@ -1196,7 +1292,7 @@ function getHistoricalPortfolioMetrics(returnRows = state.historicalReturnRows) 
 }
 
 function buildCalibrationInputs(returnRows) {
-  const numAssets = state.portfolio.length;
+  const numAssets = getCalibrationPortfolio().length;
   const means = new Float64Array(numAssets);
   const volatilities = new Float64Array(numAssets);
   const logRows = returnRows.map(row => row.map(value => Math.log(Math.max(0.0001, 1 + (value || 0)))));
@@ -1249,13 +1345,13 @@ function getPercentileFromArray(values, percentile) {
 }
 
 function simulateHistoricalCalibrationPaths(model, years, numPaths = 500, sourceRows = state.historicalReturnRows, calibrationInputs = null) {
-  const allocations = state.portfolio.map(asset => asset.allocation / 100);
+  const allocations = mapPortfolioToUniverse(state.portfolios.A);
   const numAssets = allocations.length;
   const numMonths = Math.max(1, Math.round(years * 12));
   const tradingDaysPerMonth = 21;
   const bootstrapBlockDays = 63;
   const random = createSeededRandom(hashSeed(`${elements.simulationSeed?.value || 'KS2026'}:calibration:${model}`));
-  const monthlyFeeFactors = state.portfolio.map(asset => {
+  const monthlyFeeFactors = getCalibrationPortfolio().map(asset => {
     const rate = Math.max(0, Math.min(0.2, (asset.expenseRatio || 0) / 100));
     return Math.pow(1 - rate, 1 / 12);
   });
@@ -1264,7 +1360,7 @@ function simulateHistoricalCalibrationPaths(model, years, numPaths = 500, source
   const volatilities = calibrationInputs ? Array.from(calibrationInputs.volatilities) : [];
 
   if (!calibrationInputs) {
-    state.portfolio.forEach(asset => {
+    getCalibrationPortfolio().forEach(asset => {
       const params = state.calibratedParams[asset.ticker];
       const safeCagr = Math.max(-0.95, params?.cagr || 0);
       means.push(Math.log(1 + safeCagr) / 12);
@@ -1404,7 +1500,7 @@ function calibrateModelToHistoricalPeriod() {
 function renderParametersTable() {
   elements.parametersTableBody.innerHTML = '';
   
-  state.portfolio.forEach(asset => {
+  getCalibrationPortfolio().forEach(asset => {
     const params = state.calibratedParams[asset.ticker];
     if (!params) return;
     
@@ -1418,6 +1514,11 @@ function renderParametersTable() {
     const cagrFormatted = ((params.netCagr ?? params.cagr) * 100).toFixed(2) + '%';
     const volFormatted = (params.volatility * 100).toFixed(2) + '%';
     const sharpeFormatted = params.sharpe.toFixed(2);
+    const allocationA = state.portfolios.A.find(item => item.ticker === asset.ticker)?.allocation || 0;
+    const allocationB = state.portfolioBEnabled
+      ? (state.portfolios.B.find(item => item.ticker === asset.ticker)?.allocation || 0)
+      : null;
+    const allocationText = allocationB === null ? `${allocationA}%` : `A ${allocationA}% / B ${allocationB}%`;
     
     row.innerHTML = `
       <td class="ticker-symbol" style="color:var(--accent-cyan); cursor:pointer; text-decoration:underline;" title="클릭하여 실제 캔들 차트 조회">${displaySymbol}</td>
@@ -1425,7 +1526,7 @@ function renderParametersTable() {
       <td style="text-align: right; font-weight:600; color:var(--accent-emerald);">${cagrFormatted}</td>
       <td style="text-align: right; color:var(--color-text-secondary);">${volFormatted}</td>
       <td style="text-align: right; font-weight:500;">${sharpeFormatted}</td>
-      <td style="text-align: right; font-weight:600; color:var(--accent-indigo);">${asset.allocation}%</td>
+      <td style="text-align: right; font-weight:600; color:var(--accent-indigo);">${allocationText}</td>
     `;
     
     // Add click handler to ticker cell for Candlestick Modal
@@ -1439,18 +1540,19 @@ function renderParametersTable() {
 
 // Render Correlation Heatmap Grid
 function renderCorrelationHeatmap() {
-  const M = state.portfolio.length;
+  const M = getCalibrationPortfolio().length;
   elements.heatmapGrid.innerHTML = '';
   elements.heatmapLabels.innerHTML = '';
   
   if (M === 0) return;
 
-  const visiblePortfolio = state.portfolio.filter(asset => state.calibratedParams[asset.ticker]);
+  const calibrationPortfolio = getCalibrationPortfolio();
+  const visiblePortfolio = calibrationPortfolio.filter(asset => state.calibratedParams[asset.ticker]);
   const labels = visiblePortfolio.map(asset => asset.ticker.replace('-USD', ''));
   const matrix = visiblePortfolio.map(asset => {
-    const sourceIndex = state.portfolio.findIndex(item => item.ticker === asset.ticker);
+    const sourceIndex = calibrationPortfolio.findIndex(item => item.ticker === asset.ticker);
     return visiblePortfolio.map(other => {
-      const targetIndex = state.portfolio.findIndex(item => item.ticker === other.ticker);
+      const targetIndex = calibrationPortfolio.findIndex(item => item.ticker === other.ticker);
       return state.correlationMatrix[sourceIndex]?.[targetIndex] ?? 0;
     });
   });
@@ -1520,7 +1622,7 @@ function toggleManualEditor() {
     
     // Populate manual inputs
     elements.manualInputsContainer.innerHTML = '';
-    state.portfolio.forEach((asset, index) => {
+    getCalibrationPortfolio().forEach((asset, index) => {
       const p = state.calibratedParams[asset.ticker] || { cagr: 0.1, netCagr: 0.1, volatility: 0.2 };
       const row = document.createElement('div');
       row.style.display = 'grid';
@@ -1532,7 +1634,7 @@ function toggleManualEditor() {
       row.style.borderRadius = '6px';
       
       row.innerHTML = `
-        <div style="font-weight:700; color:var(--accent-cyan);">${asset.ticker.replace('-USD', '')} (${asset.allocation}%)</div>
+        <div style="font-weight:700; color:var(--accent-cyan);">${asset.ticker.replace('-USD', '')}</div>
         <div class="input-container input-with-suffix">
           <input type="number" class="manual-cagr-input" data-ticker="${asset.ticker}" value="${((p.netCagr ?? p.cagr) * 100).toFixed(2)}" step="0.1">
           <span class="suffix">%</span>
@@ -1568,7 +1670,7 @@ function applyManualParams() {
       };
     }
     
-    const asset = state.portfolio.find(item => item.ticker === ticker);
+    const asset = getCalibrationPortfolio().find(item => item.ticker === ticker);
     const expenseRate = Math.max(0, Math.min(0.2, (asset?.expenseRatio || 0) / 100));
     state.calibratedParams[ticker].netCagr = customCAGR;
     state.calibratedParams[ticker].cagr = (1 + customCAGR) / Math.max(0.0001, 1 - expenseRate) - 1;
@@ -1579,7 +1681,7 @@ function applyManualParams() {
   
   // Set correlation matrix to diagonal identity if not populated
   if (state.correlationMatrix.length === 0) {
-    const M = state.portfolio.length;
+    const M = getCalibrationPortfolio().length;
     state.correlationMatrix = Array.from({ length: M }, () => new Float64Array(M));
     for (let i = 0; i < M; i++) {
       for (let j = 0; j < M; j++) {
@@ -1657,7 +1759,9 @@ function calculateTotalInvested() {
   const years = parseInt(elements.simulationPeriod.value, 10) || 0;
   const initialAmountVal = parseFloat(elements.initialAmount.value) || 0;
   const cashflowTypeVal = elements.cashflowType.value;
-  const cashflowAmountVal = parseFloat(elements.cashflowAmount.value) || 0;
+  const usdKrwRate = Math.max(1, parseFloat(elements.usdKrwRate?.value) || DEFAULT_USD_KRW_RATE);
+  const rawCashflowAmount = parseFloat(elements.cashflowAmount.value) || 0;
+  const cashflowAmountVal = elements.cashflowCurrency?.value === 'KRW' ? rawCashflowAmount / usdKrwRate : rawCashflowAmount;
   const cashflowFreqVal = elements.cashflowFreq.value;
   const inflationAdjustedVal = elements.inflationAdjusted.value === 'yes';
   const inflationRateVal = (parseFloat(elements.inflationRate.value) || 0) / 100;
@@ -1669,7 +1773,10 @@ function calculateTotalInvested() {
     return totalInvested;
   }
 
-  for (let m = 1; m <= numMonths; m++) {
+  const retirementStartMonth = elements.retirementEnabled?.value === 'yes'
+    ? Math.max(0, (parseInt(elements.retirementStartYear?.value, 10) || 0) * 12)
+    : numMonths;
+  for (let m = 1; m <= Math.min(numMonths, retirementStartMonth); m++) {
     const isCashflowMonth = cashflowFreqVal === 'monthly' || (cashflowFreqVal === 'annually' && m % 12 === 0);
     if (!isCashflowMonth) continue;
     const inflationMultiplier = inflationAdjustedVal ? Math.pow(1 + monthlyInflation, m) : 1.0;
@@ -1680,9 +1787,9 @@ function calculateTotalInvested() {
 }
 
 function buildCrashSettings() {
-  const enabled = elements.crashEnabled?.value === 'yes';
+  const enabled = elements.stressMode?.value === 'recurring';
   const ticker = elements.crashTicker?.value || 'QQQ';
-  const tickerIndex = state.portfolio.findIndex(asset => asset.ticker === ticker);
+  const tickerIndex = getCalibrationPortfolio().findIndex(asset => asset.ticker === ticker);
   const intervalYears = Math.max(1, parseFloat(elements.crashIntervalYears?.value) || 7);
   const dropPct = Math.max(0, Math.min(0.95, (parseFloat(elements.crashDropPct?.value) || 0) / 100));
   const impacts = state.correlationMatrix.map(row => {
@@ -1692,6 +1799,42 @@ function buildCrashSettings() {
   if (tickerIndex >= 0) impacts[tickerIndex] = 1;
 
   return { enabled, ticker, tickerIndex, intervalYears, dropPct, impacts };
+}
+
+function buildStressSettings(crashSettings) {
+  const mode = elements.stressMode?.value || 'none';
+  const universe = getCalibrationPortfolio();
+  const benchmarkIndex = Math.max(0, universe.findIndex(asset => asset.ticker === 'QQQ'));
+  const benchmarkVol = Math.max(0.0001, state.calibratedParams[universe[benchmarkIndex]?.ticker]?.volatility || 0.2);
+  const sensitivities = universe.map((asset, index) => {
+    const volatility = state.calibratedParams[asset.ticker]?.volatility || benchmarkVol;
+    const correlation = index === benchmarkIndex ? 1 : Math.max(0.25, state.correlationMatrix[index]?.[benchmarkIndex] || 0.25);
+    return Math.max(0.1, Math.min(5, (volatility / benchmarkVol) * correlation));
+  });
+  return {
+    mode,
+    preset: elements.historicalCrisisPreset?.value || 'gfc',
+    startYear: parseInt(elements.historicalCrisisStartYear?.value, 10) || 1,
+    sensitivities,
+    recurring: crashSettings
+  };
+}
+
+function buildAdvancedSettings() {
+  return {
+    cashflowCurrency: elements.cashflowCurrency?.value || 'USD',
+    goalAmountKrw: Math.max(0, parseFloat(elements.goalAmountKrw?.value) || 0),
+    retirementSettings: {
+      enabled: elements.retirementEnabled?.value === 'yes',
+      startYear: Math.max(0, parseInt(elements.retirementStartYear?.value, 10) || 0),
+      annualWithdrawalKrw: Math.max(0, parseFloat(elements.retirementWithdrawalKrw?.value) || 0),
+      inflationAdjusted: elements.retirementInflationAdjusted?.value !== 'no'
+    },
+    taxSettings: {
+      enabled: elements.taxEnabled?.value === 'yes',
+      rate: Math.max(0, Math.min(0.6, (parseFloat(elements.taxRate?.value) || 0) / 100))
+    }
+  };
 }
 
 function getConservativeAdjustments() {
@@ -1705,6 +1848,7 @@ function isAllocationTotalValid(total) {
 }
 
 function buildSimulationSettings() {
+  const advanced = buildAdvancedSettings();
   return {
     years: parseInt(elements.simulationPeriod.value, 10),
     numPaths: parseInt(elements.simRunsCount.value, 10),
@@ -1712,6 +1856,7 @@ function buildSimulationSettings() {
     cashflowType: elements.cashflowType.value,
     cashflowAmount: parseFloat(elements.cashflowAmount.value) || 0,
     cashflowFreq: elements.cashflowFreq.value,
+    cashflowCurrency: advanced.cashflowCurrency,
     inflationAdjusted: elements.inflationAdjusted.value === 'yes',
     inflationRate: parseFloat(elements.inflationRate.value) / 100,
     rebalanceFreq: elements.rebalanceFreq.value,
@@ -1720,21 +1865,30 @@ function buildSimulationSettings() {
     outputPercentiles: parseOutputPercentiles(),
     seedText: elements.simulationSeed?.value || 'KS2026',
     usdKrwRate: Math.max(1, parseFloat(elements.usdKrwRate?.value) || DEFAULT_USD_KRW_RATE),
-    crashEnabled: elements.crashEnabled?.value || 'no',
+    stressMode: elements.stressMode?.value || 'none',
+    historicalCrisisPreset: elements.historicalCrisisPreset?.value || 'gfc',
+    historicalCrisisStartYear: parseInt(elements.historicalCrisisStartYear?.value, 10) || 1,
     crashTicker: elements.crashTicker?.value || 'QQQ',
     crashIntervalYears: parseFloat(elements.crashIntervalYears?.value) || 7,
     crashDropPct: parseFloat(elements.crashDropPct?.value) || 0,
     returnHaircut: parseFloat(elements.returnHaircut?.value) || 0,
     volatilityMultiplier: parseFloat(elements.volatilityMultiplier?.value) || 1,
-    portfolio: state.portfolio.map(asset => ({ ...asset }))
+    goalAmountKrw: advanced.goalAmountKrw,
+    retirementSettings: advanced.retirementSettings,
+    taxSettings: advanced.taxSettings,
+    portfolioBEnabled: state.portfolioBEnabled,
+    portfolios: Object.fromEntries(getActivePortfolios().map(item => [item.id, item.assets.map(asset => ({ ...asset }))])),
+    portfolio: state.portfolios.A.map(asset => ({ ...asset }))
   };
 }
 
 // Step 2: Dispatch and Run Monte Carlo Simulation
 function runMonteCarlo() {
-  const total = state.portfolio.reduce((sum, asset) => sum + asset.allocation, 0);
-  if (!isAllocationTotalValid(total)) {
-    alert(`포트폴리오 비중 합계가 100%이어야 시뮬레이션을 실행할 수 있습니다. (현재: ${total}%)`);
+  const invalidPortfolio = getActivePortfolios().find(item =>
+    !isAllocationTotalValid(item.assets.reduce((sum, asset) => sum + asset.allocation, 0)));
+  if (invalidPortfolio) {
+    const total = invalidPortfolio.assets.reduce((sum, asset) => sum + asset.allocation, 0);
+    alert(`포트폴리오 ${invalidPortfolio.id} 비중 합계가 100%이어야 합니다. (현재: ${total}%)`);
     return;
   }
   
@@ -1751,12 +1905,31 @@ function runMonteCarlo() {
     alert('초기자산, 기간, 횟수, 물가상승률, 무위험 이자율 입력값을 확인해주세요.');
     return;
   }
-  if (state.portfolio.some(asset => !state.calibratedParams[asset.ticker])) {
+  if (settings.retirementSettings.enabled && settings.retirementSettings.startYear >= years) {
+    alert('은퇴 시작 연도는 전체 시뮬레이션 기간보다 짧아야 합니다.');
+    return;
+  }
+  if (settings.stressMode === 'historical' && (parseInt(elements.historicalCrisisStartYear?.value, 10) || 1) > years) {
+    alert('역사적 위기 시작 연도는 시뮬레이션 기간 안이어야 합니다.');
+    return;
+  }
+  if (settings.stressMode === 'historical') {
+    const crisisMonths = { dotcom: 18, gfc: 18, covid: 6 }[settings.historicalCrisisPreset] || 18;
+    const crisisStartMonth = (settings.historicalCrisisStartYear - 1) * 12;
+    if (crisisStartMonth + crisisMonths > years * 12) {
+      alert('선택한 역사적 위기 전체 기간이 시뮬레이션 안에 들어오도록 시작 연도를 앞당겨주세요.');
+      return;
+    }
+  }
+  const universe = getCalibrationPortfolio();
+  if (universe.some(asset => !state.calibratedParams[asset.ticker])) {
     alert('포트폴리오가 변경되었습니다. 1단계를 다시 실행해주세요.');
     return;
   }
   const totalInvestedVal = calculateTotalInvested();
   const crashSettings = buildCrashSettings();
+  const stressSettings = buildStressSettings(crashSettings);
+  const advancedSettings = buildAdvancedSettings();
   const conservativeAdjustments = getConservativeAdjustments();
   
   showLoading(true, "예측 시뮬레이션 수행 중...", `몬테카를로 모델을 바탕으로 ${numPaths.toLocaleString()}회 시나리오를 예측 중입니다.`, true);
@@ -1765,15 +1938,22 @@ function runMonteCarlo() {
   showLoading(true, "시뮬레이션 실행 중...", `${modelName} 모델로 ${numPaths.toLocaleString()}개 시나리오를 계산 중입니다.`, true);
   
   // Prepare parameters for Web Worker
-  const allocations = state.portfolio.map(a => a.allocation / 100);
-  const assetExpenseRates = state.portfolio.map(asset =>
-    Math.max(0, Math.min(0.2, (asset.expenseRatio || 0) / 100)));
+  const allocations = mapPortfolioToUniverse(state.portfolios.A, universe);
+  const assetExpenseRates = universe.map(asset => Math.max(0, Math.min(0.2, (asset.expenseRatio || 0) / 100)));
+  const portfolios = getActivePortfolios().map(item => ({
+    id: item.id,
+    allocations: mapPortfolioToUniverse(item.assets, universe),
+    assetExpenseRates: universe.map(asset => {
+      const configured = item.assets.find(candidate => candidate.ticker === asset.ticker);
+      return Math.max(0, Math.min(0.2, (configured?.expenseRatio || 0) / 100));
+    })
+  }));
   
   // Scale annual returns and volatility to monthly returns (Log drift scale)
   const means = [];
   const volatilities = [];
   
-  state.portfolio.forEach(asset => {
+  universe.forEach(asset => {
     const params = state.calibratedParams[asset.ticker];
     
     // Scale returns: annual CAGR → annual log return → monthly log drift
@@ -1825,6 +2005,7 @@ function runMonteCarlo() {
     cashflowType: cashflowTypeVal,
     cashflowAmount: cashflowAmountVal,
     cashflowFreq: cashflowFreqVal,
+    cashflowCurrency: advancedSettings.cashflowCurrency,
     inflationAdjusted: inflationAdjustedVal,
     inflationRate: inflationRateVal,
     rebalanceFreq: rebalanceFreqVal,
@@ -1834,9 +2015,15 @@ function runMonteCarlo() {
     probabilityBaseAmount: totalInvestedVal,
     totalInvested: totalInvestedVal,
     crashSettings,
+    stressSettings,
     conservativeAdjustments,
     seed: hashSeed(settings.seedText),
     assetExpenseRates,
+    portfolios,
+    usdKrwRate: settings.usdKrwRate,
+    goalAmountKrw: advancedSettings.goalAmountKrw,
+    retirementSettings: advancedSettings.retirementSettings,
+    taxSettings: advancedSettings.taxSettings,
     settings
   });
   
@@ -1847,6 +2034,7 @@ function runMonteCarlo() {
       elements.progressBarFill.style.width = `${msg.progress}%`;
     } else if (msg.type === 'results') {
       state.simulationResults = msg.results;
+      state.resultPortfolioId = 'A';
       
       // Update UI panels
       displaySimulationResults();
@@ -1868,8 +2056,11 @@ function runMonteCarlo() {
 
 // Display simulation outputs
 function displaySimulationResults() {
-  const results = state.simulationResults;
-  const settings = results.settings || buildSimulationSettings();
+  const rootResults = state.simulationResults;
+  if (!rootResults) return;
+  if (!rootResults.portfolios?.[state.resultPortfolioId]) state.resultPortfolioId = 'A';
+  const results = getSelectedPortfolioResults();
+  const settings = rootResults.settings || buildSimulationSettings();
   const numPaths = settings.numPaths;
   const years = settings.years;
   const initialVal = settings.initialAmount;
@@ -1877,9 +2068,9 @@ function displaySimulationResults() {
   const cashflowAmt = settings.cashflowAmount;
   const cashflowFreqText = settings.cashflowFreq === 'annually' ? '매년' : '매월';
   const totalInvested = results.totalInvested || calculateTotalInvested();
-  const crashSettings = results.crashSettings || buildCrashSettings();
-  const conservativeAdjustments = results.conservativeAdjustments || getConservativeAdjustments();
-  const resultPortfolio = settings.portfolio || state.portfolio;
+  const crashSettings = rootResults.crashSettings || buildCrashSettings();
+  const conservativeAdjustments = rootResults.conservativeAdjustments || getConservativeAdjustments();
+  const resultPortfolio = settings.portfolios?.[state.resultPortfolioId] || settings.portfolio || state.portfolios.A;
   const weightedExpenseRatio = resultPortfolio.reduce((sum, asset) =>
     sum + (asset.allocation / 100) * (asset.expenseRatio || 0), 0);
   const usdKrwRate = settings.usdKrwRate || DEFAULT_USD_KRW_RATE;
@@ -1892,9 +2083,13 @@ function displaySimulationResults() {
     cashflowText = `${cashflowFreqText} ${cashflowAmt.toLocaleString()}$ 자금 분할 인출`;
   }
 
-  const crashText = crashSettings.enabled
-    ? `${crashSettings.ticker.replace('-USD', '')} ${Math.round(crashSettings.dropPct * 100)}% 폭락 / 평균 ${crashSettings.intervalYears}년마다`
-    : '반영 안 함';
+  const stressSettings = rootResults.stressSettings || { mode: 'none' };
+  const crisisNames = { dotcom: '닷컴 버블', gfc: '글로벌 금융위기', covid: '코로나 급락' };
+  const crashText = stressSettings.mode === 'historical'
+    ? `${crisisNames[stressSettings.preset] || stressSettings.preset} / ${stressSettings.startYear}년차 1회`
+    : crashSettings.enabled
+      ? `${crashSettings.ticker.replace('-USD', '')} ${Math.round(crashSettings.dropPct * 100)}% 폭락 / 평균 ${crashSettings.intervalYears}년마다`
+      : '반영 안 함';
   
   elements.resultsDescriptionText.innerHTML = `
     수행기간: <strong>${years}년</strong> | 초기자본: <strong>${initialVal.toLocaleString()}$</strong> | 
@@ -1906,6 +2101,14 @@ function displaySimulationResults() {
     보수보정: <strong>수익 ${Math.round(conservativeAdjustments.returnHaircut * 100)}% 할인 / 변동성 ${conservativeAdjustments.volatilityMultiplier.toFixed(2)}x</strong> |
     예측 시나리오: <strong>${numPaths.toLocaleString()}개 조합</strong>
   `;
+  renderComparisonSummary(rootResults);
+  const hasB = Boolean(rootResults.portfolios?.B);
+  if (elements.portfolioResultTabs) {
+    elements.portfolioResultTabs.hidden = !hasB;
+    elements.portfolioResultTabs.querySelectorAll('[data-result-portfolio]').forEach(button => {
+      button.classList.toggle('active', button.dataset.resultPortfolio === state.resultPortfolioId);
+    });
+  }
   
   // Render Summary Percentiles Table
   renderSummaryTable();
@@ -1917,6 +2120,56 @@ function displaySimulationResults() {
   renderProbabilities();
 }
 
+function getSelectedPortfolioResults() {
+  const root = state.simulationResults;
+  return root?.portfolios?.[state.resultPortfolioId] || root;
+}
+
+function handleResultPortfolioTab(event) {
+  const button = event.target.closest('[data-result-portfolio]');
+  if (!button || !state.simulationResults?.portfolios?.[button.dataset.resultPortfolio]) return;
+  state.resultPortfolioId = button.dataset.resultPortfolio;
+  displaySimulationResults();
+}
+
+function renderComparisonSummary(rootResults) {
+  if (!elements.comparisonSummary) return;
+  const a = rootResults.portfolios?.A || rootResults;
+  const b = rootResults.portfolios?.B;
+  const median = result => result?.summaryPercentiles?.finalBalanceNominal?.[50] ?? 0;
+  const rows = [
+    ['총투자금', result => result.totalInvested || result.summaryPercentiles?.totalInvested?.[50] || 0, fmtCurrWithKrw],
+    ['최종 명목 자산', result => median(result), fmtCurrWithKrw],
+    ['최종 실질 자산', result => result.summaryPercentiles?.finalBalanceReal?.[50] || 0, fmtCurrWithKrw],
+    ['최종 세후 자산', result => result.summaryPercentiles?.finalBalanceAfterTax?.[50] || median(result), fmtCurrWithKrw],
+    ['은퇴 성공률', result => result.retirementSuccessRate || 0, value => `${value.toFixed(1)}%`],
+    ['종료 시점 명목 목표', result => result.goalProbabilities?.terminalNominal || 0, value => `${value.toFixed(1)}%`],
+    ['기간 중 명목 목표', result => result.goalProbabilities?.everNominal || 0, value => `${value.toFixed(1)}%`],
+    ['종료 시점 실질 목표', result => result.goalProbabilities?.terminalReal || 0, value => `${value.toFixed(1)}%`],
+    ['기간 중 실질 목표', result => result.goalProbabilities?.everReal || 0, value => `${value.toFixed(1)}%`]
+  ];
+  const settings = rootResults.settings || {};
+  const visibleRows = rows.filter((row, index) => {
+    if (index === 4 && !settings.retirementSettings?.enabled) return false;
+    if (index >= 5 && !(settings.goalAmountKrw > 0)) return false;
+    return true;
+  });
+  elements.comparisonSummary.hidden = false;
+  elements.comparisonSummary.innerHTML = `
+    <div class="comparison-heading">핵심 결과 비교</div>
+    <div class="comparison-table-wrap">
+      <table class="comparison-table">
+        <thead><tr><th>항목</th><th>A</th>${b ? '<th>B</th><th>B - A</th>' : ''}</tr></thead>
+        <tbody>${visibleRows.map(([label, getter, formatter]) => {
+          const aValue = getter(a);
+          const bValue = b ? getter(b) : 0;
+          return `<tr><td>${label}</td><td>${formatter(aValue)}</td>${b ? `<td>${formatter(bValue)}</td><td>${formatter(bValue - aValue)}</td>` : ''}</tr>`;
+        }).join('')}</tbody>
+      </table>
+    </div>
+  `;
+}
+
 // Helper to format table cells
 function fmtPct(val) {
   return (val * 100).toFixed(2) + '%';
@@ -1925,7 +2178,7 @@ function fmtCurr(val) {
   return '$' + Math.round(val).toLocaleString();
 }
 function getUsdKrwRate(results = state.simulationResults) {
-  return results?.settings?.usdKrwRate || Math.max(1, parseFloat(elements.usdKrwRate?.value) || DEFAULT_USD_KRW_RATE);
+  return state.simulationResults?.settings?.usdKrwRate || results?.settings?.usdKrwRate || Math.max(1, parseFloat(elements.usdKrwRate?.value) || DEFAULT_USD_KRW_RATE);
 }
 function fmtCurrWithKrw(val) {
   const usd = fmtCurr(val);
@@ -1975,13 +2228,13 @@ function parseOutputPercentiles() {
 }
 
 function getResultPercentiles(results) {
-  const requested = results.settings?.outputPercentiles || parseOutputPercentiles();
+  const requested = state.simulationResults?.settings?.outputPercentiles || results.settings?.outputPercentiles || parseOutputPercentiles();
   return requested.filter(p => results.summaryPercentiles?.finalBalanceNominal?.[p] !== undefined);
 }
 
 function getPlotPercentiles(results) {
   const available = Object.keys(results.percentileTrajectoriesNominal || {}).map(Number);
-  const requested = results.settings?.outputPercentiles || parseOutputPercentiles();
+  const requested = state.simulationResults?.settings?.outputPercentiles || results.settings?.outputPercentiles || parseOutputPercentiles();
   const plotList = requested.filter(p => available.includes(p));
   return plotList.length > 0 ? plotList : available.sort((a, b) => a - b).slice(0, 7);
 }
@@ -2001,7 +2254,7 @@ function getProjectionYBounds(trajectoryData, percentilesToPlot, logScale) {
 
 // Render performance summary table (percentiles)
 function renderSummaryTable() {
-  const results = state.simulationResults;
+  const results = getSelectedPortfolioResults();
   const pList = getResultPercentiles(results);
   
   // Setup header
@@ -2019,6 +2272,8 @@ function renderSummaryTable() {
     { label: "연평균 실질수익률 (TWRR real)", key: "twrrReal", fmt: fmtPct },
     { label: "최종 명목 자산액 (Portfolio End nominal)", key: "finalBalanceNominal", fmt: fmtCurrWithKrw },
     { label: "최종 실질 자산액 (Portfolio End real)", key: "finalBalanceReal", fmt: fmtCurrWithKrw },
+    { label: "최종 세후 자산액 (After tax)", key: "finalBalanceAfterTax", fmt: fmtCurrWithKrw },
+    { label: "예상 세금 (Estimated tax)", key: "taxPaid", fmt: fmtCurrWithKrw },
     { label: "연평균 단리수익률 (Nominal Mean)", key: "annualMeanReturn", fmt: fmtPct },
     { label: "연평균 변동성 (Annualized Volatility)", key: "annualVolatility", fmt: fmtPct },
     { label: "포트폴리오 샤프지수 (Sharpe Ratio)", key: "sharpe", fmt: fmtNum },
@@ -2058,7 +2313,7 @@ function renderSummaryTable() {
 
 // Accurate probability rendering from worker-calculated final balances.
 function renderProbabilities() {
-  const results = state.simulationResults;
+  const results = getSelectedPortfolioResults();
   elements.probabilitiesContainer.innerHTML = '';
 
   (results.probabilities || []).forEach(m => {
@@ -2076,11 +2331,26 @@ function renderProbabilities() {
     `;
     elements.probabilitiesContainer.appendChild(bar);
   });
+  if (state.simulationResults?.settings?.goalAmountKrw > 0) {
+    const goalLabels = [
+      ['종료 시점 명목 목표', results.goalProbabilities?.terminalNominal],
+      ['기간 중 명목 목표', results.goalProbabilities?.everNominal],
+      ['종료 시점 실질 목표', results.goalProbabilities?.terminalReal],
+      ['기간 중 실질 목표', results.goalProbabilities?.everReal]
+    ];
+    goalLabels.forEach(([label, value]) => {
+      const probability = Math.max(0, Math.min(100, value || 0));
+      const row = document.createElement('div');
+      row.className = 'probability-row goal-probability-row';
+      row.innerHTML = `<div class="probability-row-head"><span>${label}</span><strong>${probability.toFixed(1)}%</strong></div><div class="allocation-progress-wrapper probability-track"><div class="allocation-progress-fill" style="width:${probability}%;"></div></div>`;
+      elements.probabilitiesContainer.appendChild(row);
+    });
+  }
 }
 
 // Update Results Line Chart
 function updateProjectionChart() {
-  const results = state.simulationResults;
+  const results = getSelectedPortfolioResults();
   if (!results) return;
   if (typeof Chart === 'undefined') {
     elements.statusText.innerText = 'Chart.js가 로드되지 않아 결과 그래프를 표시할 수 없습니다. 인터넷 연결 또는 CDN 차단 여부를 확인해주세요.';
@@ -2089,7 +2359,7 @@ function updateProjectionChart() {
   
   const logScale = elements.chkLogScale.checked;
   const inflationAdjusted = elements.chkInflationAdjusted.checked;
-  const years = results.settings?.years || parseInt(elements.simulationPeriod.value, 10);
+  const years = state.simulationResults?.settings?.years || results.settings?.years || parseInt(elements.simulationPeriod.value, 10);
   const chartTextColor = getCssVar('--color-text-secondary', '#94a3b8');
   const chartLegendColor = getCssVar('--color-text-primary', '#f8fafc');
   const chartGridColor = document.documentElement.getAttribute('data-theme') === 'light'
@@ -2237,7 +2507,7 @@ function downloadCSV() {
   const results = state.simulationResults;
   if (!results) return;
   const settings = results.settings || buildSimulationSettings();
-  const pList = getResultPercentiles(results);
+  const portfolioResults = results.portfolios || { A: results };
   
   let csv = '\uFEFF'; // Excel UTF-8 BOM
   csv += 'Monte Carlo Simulation Results Summary\n';
@@ -2248,17 +2518,20 @@ function downloadCSV() {
   csv += `Model: ${settings.model}\n`;
   csv += `Seed: ${settings.seedText}\n`;
   csv += `USD/KRW Rate: ${settings.usdKrwRate}\n`;
-  csv += 'Ticker Expense Ratios: ' + settings.portfolio.map(asset => `${asset.ticker} ${asset.expenseRatio || 0}%`).join(' / ') + '\n';
-  csv += `Total Invested: ${state.simulationResults.totalInvested || calculateTotalInvested()}\n\n`;
-  
-  // Headers
-  csv += 'Metric,' + pList.map(p => `${p}th Percentile`).join(',') + '\n';
+  csv += `Cashflow Currency: ${settings.cashflowCurrency || 'USD'}\n`;
+  csv += `Goal Amount KRW: ${settings.goalAmountKrw || 0}\n`;
+  csv += `Stress Mode: ${settings.stressMode || 'none'}\n`;
+  csv += `Tax Rate: ${(settings.taxSettings?.rate || 0) * 100}%\n`;
+  csv += `Retirement Enabled: ${settings.retirementSettings?.enabled ? 'yes' : 'no'}\n\n`;
   
   const metrics = [
     { label: "Nominal TWRR", key: "twrrNominal" },
     { label: "Real TWRR", key: "twrrReal" },
     { label: "Nominal Portfolio End Value", key: "finalBalanceNominal" },
     { label: "Real Portfolio End Value", key: "finalBalanceReal" },
+    { label: "After-tax Portfolio End Value", key: "finalBalanceAfterTax" },
+    { label: "Estimated Tax", key: "taxPaid" },
+    { label: "Total Invested", key: "totalInvested" },
     { label: "Annualized Mean Return", key: "annualMeanReturn" },
     { label: "Annualized Volatility", key: "annualVolatility" },
     { label: "Sharpe Ratio", key: "sharpe" },
@@ -2269,23 +2542,24 @@ function downloadCSV() {
     { label: "Perpetual Withdrawal Rate (PWR)", key: "pwr" }
   ];
   
-  metrics.forEach(m => {
-    csv += `"${m.label}",` + pList.map(p => {
-      const val = results.summaryPercentiles[m.key][p];
-      return val;
-    }).join(',') + '\n';
+  Object.entries(portfolioResults).forEach(([portfolioId, portfolioResult]) => {
+    const pList = getResultPercentiles(portfolioResult);
+    const configured = settings.portfolios?.[portfolioId] || settings.portfolio || [];
+    csv += `Portfolio ${portfolioId}\n`;
+    csv += 'Ticker Expense Ratios: ' + configured.map(asset => `${asset.ticker} ${asset.expenseRatio || 0}%`).join(' / ') + '\n';
+    csv += `Retirement Success: ${portfolioResult.retirementSuccessRate || 0}%\n`;
+    csv += `Goal Probabilities: ${JSON.stringify(portfolioResult.goalProbabilities || {})}\n`;
+    csv += 'Metric,' + pList.map(p => `${p}th Percentile`).join(',') + '\n';
+    metrics.forEach(metric => {
+      csv += `"${metric.label}",` + pList.map(p => portfolioResult.summaryPercentiles[metric.key]?.[p] ?? '').join(',') + '\n';
+    });
+    csv += '\nPercentile Growth Trajectories (Nominal)\n';
+    csv += 'Year,' + pList.map(p => `${p}th Percentile`).join(',') + '\n';
+    for (let year = 0; year <= settings.years; year++) {
+      csv += `Year ${year},` + pList.map(p => portfolioResult.percentileTrajectoriesNominal[p][year]).join(',') + '\n';
+    }
+    csv += '\n';
   });
-  
-  // Downsampled Trajectories
-  csv += '\n\nPercentile Growth Trajectories (Nominal)\n';
-  csv += 'Year,' + pList.map(p => `${p}th Percentile`).join(',') + '\n';
-  const yearsCount = settings.years;
-  
-  for (let y = 0; y <= yearsCount; y++) {
-    csv += `Year ${y},` + pList.map(p => {
-      return results.percentileTrajectoriesNominal[p][y];
-    }).join(',') + '\n';
-  }
   
   // Download trigger
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -2304,8 +2578,12 @@ function downloadJSONState() {
   if (!state.simulationResults) return;
   
   const backup = {
-    version: 'V3.40',
-    portfolio: state.portfolio,
+    version: 'V3.50',
+    schemaVersion: 3.5,
+    portfolio: state.portfolios.A,
+    portfolios: state.portfolios,
+    portfolioBEnabled: state.portfolioBEnabled,
+    assetUniverse: getCalibrationPortfolio(),
     calibratedParams: state.calibratedParams,
     correlationMatrix: Array.from(state.correlationMatrix).map(row => Array.from(row)),
     historicalReturnRows: state.historicalReturnRows,
@@ -2335,6 +2613,7 @@ function applyImportedSettings(settings) {
     [elements.cashflowType, settings.cashflowType],
     [elements.cashflowAmount, settings.cashflowAmount],
     [elements.cashflowFreq, settings.cashflowFreq],
+    [elements.cashflowCurrency, settings.cashflowCurrency || 'USD'],
     [elements.inflationAdjusted, settings.inflationAdjusted ? 'yes' : 'no'],
     [elements.inflationRate, Number.isFinite(settings.inflationRate) ? settings.inflationRate * 100 : null],
     [elements.simulationPeriod, settings.years],
@@ -2345,18 +2624,39 @@ function applyImportedSettings(settings) {
     [elements.simulationModel, settings.model],
     [elements.simulationSeed, settings.seedText],
     [elements.usdKrwRate, settings.usdKrwRate],
-    [elements.crashEnabled, settings.crashEnabled],
+    [elements.stressMode, settings.stressMode || (settings.crashEnabled === 'yes' ? 'recurring' : 'none')],
     [elements.crashTicker, settings.crashTicker],
     [elements.crashIntervalYears, settings.crashIntervalYears],
     [elements.crashDropPct, settings.crashDropPct],
     [elements.returnHaircut, settings.returnHaircut],
-    [elements.volatilityMultiplier, settings.volatilityMultiplier]
+    [elements.volatilityMultiplier, settings.volatilityMultiplier],
+    [elements.goalAmountKrw, settings.goalAmountKrw || 0],
+    [elements.retirementEnabled, settings.retirementSettings?.enabled ? 'yes' : 'no'],
+    [elements.retirementStartYear, settings.retirementSettings?.startYear],
+    [elements.retirementWithdrawalKrw, settings.retirementSettings?.annualWithdrawalKrw],
+    [elements.retirementInflationAdjusted, settings.retirementSettings?.inflationAdjusted === false ? 'no' : 'yes'],
+    [elements.taxEnabled, settings.taxSettings?.enabled ? 'yes' : 'no'],
+    [elements.taxRate, Number.isFinite(settings.taxSettings?.rate) ? settings.taxSettings.rate * 100 : 0],
+    [elements.historicalCrisisPreset, settings.historicalCrisisPreset || 'gfc'],
+    [elements.historicalCrisisStartYear, settings.historicalCrisisStartYear || 3]
   ];
   values.forEach(([control, value]) => {
     if (control && value !== undefined && value !== null) control.value = value;
   });
   handleCashflowTypeChange();
-  updateCrashOptionState();
+  updateAdvancedOptionState();
+}
+
+function normalizeImportedPortfolio(portfolio) {
+  return portfolio.map(asset => ({
+    ticker: String(asset.ticker || '').toUpperCase(),
+    name: String(asset.name || asset.ticker || ''),
+    allocation: Number(asset.allocation) || 0,
+    expenseRatio: Math.max(0, Math.min(20,
+      Number.isFinite(Number(asset.expenseRatio))
+        ? Number(asset.expenseRatio)
+        : (DEFAULT_PORTFOLIO.find(item => item.ticker === String(asset.ticker || '').toUpperCase())?.expenseRatio || 0)))
+  }));
 }
 
 async function importJSONState(event) {
@@ -2364,25 +2664,32 @@ async function importJSONState(event) {
   if (!file) return;
   try {
     const backup = JSON.parse(await file.text());
-    if (!Array.isArray(backup.portfolio) || !backup.calibratedParams ||
+    const importedA = backup.portfolios?.A || backup.portfolio;
+    const importedB = backup.portfolios?.B;
+    if (!Array.isArray(importedA) || !backup.calibratedParams ||
         !Array.isArray(backup.correlationMatrix) || !backup.results?.summaryPercentiles) {
       throw new Error('지원되지 않는 백업 파일 형식입니다.');
     }
-    const assetCount = backup.portfolio.length;
+    const importedUniverse = Array.isArray(backup.assetUniverse)
+      ? backup.assetUniverse
+      : Array.from(new Map([...(importedA || []), ...(importedB || [])].map(asset => [asset.ticker, asset])).values());
+    const assetCount = importedUniverse.length;
     if (assetCount === 0 || backup.correlationMatrix.length !== assetCount ||
         backup.correlationMatrix.some(row => !Array.isArray(row) || row.length !== assetCount)) {
       throw new Error('백업 파일의 포트폴리오와 상관행렬 크기가 일치하지 않습니다.');
     }
 
-    state.portfolio = backup.portfolio.map(asset => ({
-      ticker: String(asset.ticker || '').toUpperCase(),
-      name: String(asset.name || asset.ticker || ''),
-      allocation: Number(asset.allocation) || 0,
-      expenseRatio: Math.max(0, Math.min(20,
-        Number.isFinite(Number(asset.expenseRatio))
-          ? Number(asset.expenseRatio)
-          : (DEFAULT_PORTFOLIO.find(item => item.ticker === String(asset.ticker || '').toUpperCase())?.expenseRatio || 0)))
-    }));
+    state.portfolios.A = normalizeImportedPortfolio(importedA);
+    state.portfolios.B = Array.isArray(importedB)
+      ? normalizeImportedPortfolio(importedB)
+      : DEFAULT_PORTFOLIO.map(asset => ({ ...asset }));
+    state.portfolioBEnabled = Boolean(backup.portfolioBEnabled && importedB);
+    state.activePortfolioId = 'A';
+    state.resultPortfolioId = 'A';
+    state.portfolio = state.portfolios.A;
+    state.assetUniverse = normalizeImportedPortfolio(importedUniverse);
+    if (elements.enablePortfolioB) elements.enablePortfolioB.checked = state.portfolioBEnabled;
+    if (elements.btnPortfolioB) elements.btnPortfolioB.disabled = !state.portfolioBEnabled;
     state.calibratedParams = backup.calibratedParams;
     state.correlationMatrix = backup.correlationMatrix.map(row => Float64Array.from(row));
     state.historicalReturnRows = Array.isArray(backup.historicalReturnRows) ? backup.historicalReturnRows : [];
@@ -2429,7 +2736,7 @@ function showCandlestickChart(ticker) {
     return;
   }
   
-  const asset = state.portfolio.find(a => a.ticker === ticker);
+  const asset = getCalibrationPortfolio().find(a => a.ticker === ticker);
   const displayName = asset ? asset.name : ticker;
   elements.modalChartTitle.innerText = `${ticker.replace('-USD', '')} 과거 캔들 차트 (${displayName})`;
   
