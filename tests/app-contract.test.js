@@ -1,4 +1,4 @@
-// V3.57 static contracts for official exchange-rate loading and deployment metadata.
+// V3.58 static contracts for long-range daily history and deployment metadata.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -8,6 +8,7 @@ const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
 const worker = fs.readFileSync(path.join(root, 'simulation-worker.js'), 'utf8');
+const marketProxy = fs.readFileSync(path.join(root, 'functions', 'api', 'market-data.js'), 'utf8');
 
 function matches(source, pattern, group = 1) {
   return [...source.matchAll(pattern)].map(match => match[group]);
@@ -39,10 +40,17 @@ const legacyHelpTargets = matches(html, /data-help-target=["']([^"']+)["']/g);
 const missingHelpTargets = legacyHelpTargets.filter(id => !htmlIds.includes(id));
 assert.deepEqual(missingHelpTargets, [], `missing legacy help targets: ${missingHelpTargets.join(', ')}`);
 
-assert.match(html, /<span>V3\.57<\/span>/, 'visible version must be V3.57');
-assert.match(html, /styles\.css\?v=3\.57\.0/, 'stylesheet cache key must be V3.57.0');
-assert.match(html, /app\.js\?v=3\.57\.0/, 'app cache key must be V3.57.0');
-assert.match(app, /version:\s*'V3\.57'/, 'JSON backup version must be V3.57');
+assert.match(html, /<span>V3\.58<\/span>/, 'visible version must be V3.58');
+assert.match(html, /styles\.css\?v=3\.58\.0/, 'stylesheet cache key must be V3.58.0');
+assert.match(html, /app\.js\?v=3\.58\.0/, 'app cache key must be V3.58.0');
+assert.match(app, /version:\s*'V3\.58'/, 'JSON backup version must be V3.58');
+assert.match(app, /HISTORICAL_CACHE_PREFIX\s*=\s*'ks-mc-history-v3\.58'/, 'old sparse long-range caches must be invalidated');
+assert.doesNotMatch(app, /requestedYears\s*&&\s*requestedYears\s*>\s*10\s*\?\s*'max'/, 'long ranges must not be converted to range=max');
+assert.match(app, /buildYahooChartRequest\(apiTicker, period\)/, 'Yahoo request builder must handle long daily ranges');
+assert.match(app, /hasDailyHistoricalCadence\(cacheData\.data\.dates\)/, 'cached history cadence must be validated');
+assert.match(marketProxy, /searchParams\.get\('period1'\)/, 'market proxy must accept an explicit start date');
+assert.match(marketProxy, /searchParams\.get\('period2'\)/, 'market proxy must accept an explicit end date');
+assert.match(marketProxy, /period1=\$\{period1\}&period2=\$\{period2\}&interval=1d/, 'market proxy must preserve daily date parameters');
 for (const id of ['btnRefreshExchangeRate', 'usdKrwRateStatus']) {
   assert.ok(htmlIds.includes(id), `missing exchange-rate DOM id: ${id}`);
 }
@@ -99,7 +107,7 @@ for (const id of [
   assert.ok(mappedHelpControls.includes(id), `missing control help mapping: ${id}`);
 }
 
-assert.match(html, /help-content\.js\?v=3\.57\.0/, 'help registry must load before app.js');
+assert.match(html, /help-content\.js\?v=3\.58\.0/, 'help registry must load before app.js');
 
 const modelHelp = helpText('helpSimulationModel');
 const returnHelp = helpText('helpReturnHaircut');

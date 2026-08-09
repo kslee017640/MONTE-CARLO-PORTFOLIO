@@ -1,5 +1,5 @@
 // app.js
-// V3.57: automatically load and cache the latest official USD/KRW reference rate.
+// V3.58: preserve daily granularity for 15y/20y/Max history and annualize by calendar dates.
 
 // Default portfolio assets & weights requested by the user
 const DEFAULT_PORTFOLIO = [
@@ -29,7 +29,7 @@ function getDefaultPortfolio(portfolioId) {
 
 const DEFAULT_USD_KRW_RATE = 1520;
 const KRW_PER_EOK = 100000000;
-const HISTORICAL_CACHE_PREFIX = 'ks-mc-history';
+const HISTORICAL_CACHE_PREFIX = 'ks-mc-history-v3.58';
 const HISTORICAL_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const OFFICIAL_EXCHANGE_RATE_URL = 'https://api.frankfurter.dev/v1/latest?base=USD&symbols=KRW';
 const EXCHANGE_RATE_CACHE_KEY = 'ks-mc-usd-krw-rate';
@@ -1124,6 +1124,11 @@ function loadHistoricalCache(ticker, period) {
     if (!raw) return null;
     const cacheData = JSON.parse(raw);
     if (!cacheData?.data || Date.now() - cacheData.savedAt > HISTORICAL_CACHE_MAX_AGE_MS) return null;
+    if (!hasDailyHistoricalCadence(cacheData.data.dates)) {
+      localStorage.removeItem(getHistoricalCacheKey(ticker, period));
+      console.warn(`Sparse historical cache discarded for ${ticker}.`);
+      return null;
+    }
     return {
       ...cacheData.data,
       shortName: `${cacheData.data.shortName || ticker} (캐시)`
@@ -1134,10 +1139,34 @@ function loadHistoricalCache(ticker, period) {
   }
 }
 
+function getHistoricalCadence(dates) {
+  const timestamps = (Array.isArray(dates) ? dates : [])
+    .map(date => Date.parse(date))
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b);
+  if (timestamps.length < 2) return { spanYears: 0, rowsPerYear: 0 };
+  const spanYears = (timestamps[timestamps.length - 1] - timestamps[0]) / (86400000 * 365.25);
+  return {
+    spanYears,
+    rowsPerYear: spanYears > 0 ? (timestamps.length - 1) / spanYears : 0
+  };
+}
+
+function hasDailyHistoricalCadence(dates) {
+  const cadence = getHistoricalCadence(dates);
+  if (!Array.isArray(dates) || dates.length < 2) return false;
+  return cadence.spanYears < 0.5 || cadence.rowsPerYear >= 100;
+}
+
 function buildHistoricalResult(ticker, rawRows, requestedYears, shortName) {
-  if (rawRows.length === 0) throw new Error("No valid closing prices found");
+  if (rawRows.length < 2) throw new Error("No valid closing prices found");
 
   rawRows.sort((a, b) => a.date.localeCompare(b.date));
+  const rawDates = rawRows.map(row => row.date);
+  if (!hasDailyHistoricalCadence(rawDates)) {
+    const cadence = getHistoricalCadence(rawDates);
+    throw new Error(`일봉 대신 성긴 데이터가 반환되었습니다. (${cadence.rowsPerYear.toFixed(1)}개/년)`);
+  }
   const firstDate = rawRows[0].date;
   const lastDate = rawRows[rawRows.length - 1].date;
   const availableYears = Math.max(0, (new Date(lastDate) - new Date(firstDate)) / (1000 * 60 * 60 * 24 * 365.25));
@@ -1161,6 +1190,33 @@ function buildHistoricalResult(ticker, rawRows, requestedYears, shortName) {
       firstDate,
       lastDate
     }
+  };
+}
+
+function buildYahooChartRequest(apiTicker, period, nowMs = Date.now()) {
+  const normalizedPeriod = String(period || '10y');
+  const requestedYears = normalizedPeriod.endsWith('y') ? parseInt(normalizedPeriod, 10) : null;
+  const useExplicitDates = normalizedPeriod === 'max' || (requestedYears !== null && requestedYears > 10);
+  let query;
+
+  if (useExplicitDates) {
+    const period2 = Math.floor(nowMs / 1000) + 86400;
+    let period1 = 0;
+    if (requestedYears !== null) {
+      const startDate = new Date(nowMs);
+      startDate.setUTCFullYear(startDate.getUTCFullYear() - requestedYears);
+      period1 = Math.floor(startDate.getTime() / 1000);
+    }
+    query = `period1=${period1}&period2=${period2}&interval=1d&events=history&includeAdjustedClose=true`;
+  } else {
+    query = `range=${encodeURIComponent(normalizedPeriod)}&interval=1d&events=history&includeAdjustedClose=true`;
+  }
+
+  const encodedTicker = encodeURIComponent(apiTicker);
+  return {
+    requestedYears,
+    targetUrl: `https://query1.finance.yahoo.com/v8/finance/chart/${encodedTicker}?${query}`,
+    proxyUrl: `/api/market-data?provider=yahoo&ticker=${encodedTicker}&${query}`
   };
 }
 
@@ -1271,15 +1327,15 @@ async function fetchTickerHistoricalData(ticker, period) {
     apiTicker = 'BTC-USD';
   }
   
+  const yahooRequest = buildYahooChartRequest(apiTicker, period);
   const proxies = [
-    () => `/api/market-data?provider=yahoo&ticker=${encodeURIComponent(apiTicker)}&range=${encodeURIComponent(requestRange)}`,
+    () => yahooRequest.proxyUrl,
     url => `https://corsproxy.io/?${encodeURIComponent(url)}`,
     url => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`
   ];
   
-  const requestedYears = period.endsWith('y') ? parseInt(period, 10) : null;
-  const requestRange = requestedYears && requestedYears > 10 ? 'max' : period;
-  const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${apiTicker}?range=${requestRange}&interval=1d`;
+  const requestedYears = yahooRequest.requestedYears;
+  const targetUrl = yahooRequest.targetUrl;
   
   let lastError = null;
   for (let i = 0; i < proxies.length; i++) {
@@ -1676,6 +1732,15 @@ function calculatePathMetrics(values, years, periodsPerYear) {
   return { cagr, volatility: Math.sqrt(variance) * Math.sqrt(periodsPerYear), maxDrawdown };
 }
 
+function calculateElapsedYears(startDate, endDate, fallbackPeriods = 0) {
+  const startMs = Date.parse(startDate);
+  const endMs = Date.parse(endDate);
+  const calendarYears = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+    ? (endMs - startMs) / (86400000 * 365.25)
+    : 0;
+  return calendarYears > 0 ? calendarYears : Math.max(0, fallbackPeriods) / 252;
+}
+
 function shouldRebalance(periodIndex, frequency, periodsPerYear) {
   if (frequency === 'none') return false;
   const interval = frequency === 'monthly'
@@ -1686,7 +1751,7 @@ function shouldRebalance(periodIndex, frequency, periodsPerYear) {
   return periodIndex % interval === 0;
 }
 
-function getHistoricalPortfolioMetrics(returnRows = state.historicalReturnRows) {
+function getHistoricalPortfolioMetrics(returnRows = state.historicalReturnRows, startDate = null, endDate = null) {
   if (returnRows.length < 30) return null;
 
   const allocations = mapPortfolioToUniverse(state.portfolios.A);
@@ -1706,7 +1771,7 @@ function getHistoricalPortfolioMetrics(returnRows = state.historicalReturnRows) 
     values.push(value);
   });
 
-  const years = returnRows.length / 252;
+  const years = calculateElapsedYears(startDate, endDate, returnRows.length);
   return { ...calculatePathMetrics(values, years, 252), years };
 }
 
@@ -1879,7 +1944,9 @@ function calibrateModelToHistoricalPeriod() {
   const trainingRows = state.historicalReturnRows.slice(0, splitIndex);
   const trainingGrossRows = state.historicalGrossReturnRows.slice(0, splitIndex);
   const validationRows = canHoldOut ? state.historicalReturnRows.slice(splitIndex) : state.historicalReturnRows;
-  const actual = getHistoricalPortfolioMetrics(validationRows);
+  const validationStartDate = canHoldOut ? state.alignedDates[splitIndex] : state.alignedDates[0];
+  const validationEndDate = state.alignedDates[state.alignedDates.length - 1];
+  const actual = getHistoricalPortfolioMetrics(validationRows, validationStartDate, validationEndDate);
   if (!actual) return;
 
   const model = elements.simulationModel.value;
@@ -3205,7 +3272,7 @@ function downloadJSONState() {
   if (!state.simulationResults) return;
   
   const backup = {
-    version: 'V3.57',
+    version: 'V3.58',
     schemaVersion: 3.7,
     portfolio: state.portfolios.A,
     portfolios: state.portfolios,
