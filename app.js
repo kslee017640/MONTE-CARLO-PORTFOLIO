@@ -1,5 +1,5 @@
 // app.js
-// V3.53: add progressive input states and category-based visual grouping.
+// V3.54: use eok-won goal input, 10,000 default paths and logarithmic charts by default.
 
 // Default portfolio assets & weights requested by the user
 const DEFAULT_PORTFOLIO = [
@@ -16,6 +16,7 @@ const DEFAULT_PORTFOLIO = [
 ];
 
 const DEFAULT_USD_KRW_RATE = 1520;
+const KRW_PER_EOK = 100000000;
 const HISTORICAL_CACHE_PREFIX = 'ks-mc-history';
 const HISTORICAL_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const HELP_ENTRIES = Array.isArray(window.HELP_CONTENT) ? window.HELP_CONTENT : [];
@@ -106,6 +107,7 @@ const elements = {
   riskFreeRate: document.getElementById('riskFreeRate'),
   percentileIntervals: document.getElementById('percentileIntervals'),
   simRunsCount: document.getElementById('simRunsCount'),
+  simulationCountWarning: document.getElementById('simulationCountWarning'),
   simulationModel: document.getElementById('simulationModel'),
   simulationSeed: document.getElementById('simulationSeed'),
   usdKrwRate: document.getElementById('usdKrwRate'),
@@ -231,6 +233,7 @@ window.addEventListener('DOMContentLoaded', () => {
   elements.btnRunSimulation.addEventListener('click', runMonteCarlo);
   
   elements.cashflowType.addEventListener('change', handleCashflowTypeChange);
+  elements.simRunsCount?.addEventListener('change', updateSimulationCountWarning);
   elements.stressMode?.addEventListener('change', updateAdvancedOptionState);
   elements.goalEnabled?.addEventListener('change', updateAdvancedOptionState);
   elements.retirementEnabled?.addEventListener('change', updateAdvancedOptionState);
@@ -285,6 +288,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
   handleCashflowTypeChange();
   updateAdvancedOptionState();
+  updateSimulationCountWarning();
   applyTheme(getSavedTheme());
   initAllocationPieChart();
 
@@ -717,6 +721,27 @@ function handleCashflowTypeChange() {
 
 function updateAdvancedOptionState() {
   updateProgressiveInputState();
+}
+
+function goalEokToKrw(value) {
+  return Math.max(0, Number(value) || 0) * KRW_PER_EOK;
+}
+
+function resolveGoalAmountEok(settings) {
+  const eokValue = Number(settings?.goalAmountEok);
+  if (settings?.goalAmountEok !== undefined && settings?.goalAmountEok !== null && Number.isFinite(eokValue)) {
+    return Math.max(0, eokValue);
+  }
+  return Math.max(0, Number(settings?.goalAmountKrw) || 0) / KRW_PER_EOK;
+}
+
+function shouldShowSimulationCountWarning(value) {
+  return Number(value) >= 100000;
+}
+
+function updateSimulationCountWarning() {
+  if (!elements.simulationCountWarning) return;
+  elements.simulationCountWarning.hidden = !shouldShowSimulationCountWarning(elements.simRunsCount?.value);
 }
 
 // Render inputs list for tickers
@@ -2081,7 +2106,7 @@ function buildAdvancedSettings() {
   const goalEnabled = elements.goalEnabled?.value === 'yes';
   return {
     cashflowCurrency: elements.cashflowType?.value === 'none' ? 'USD' : (elements.cashflowCurrency?.value || 'USD'),
-    goalAmountKrw: goalEnabled ? Math.max(0, parseFloat(elements.goalAmountKrw?.value) || 0) : 0,
+    goalAmountKrw: goalEnabled ? goalEokToKrw(elements.goalAmountKrw?.value) : 0,
     retirementSettings: {
       enabled: elements.retirementEnabled?.value === 'yes',
       startYear: Math.max(0, parseInt(elements.retirementStartYear?.value, 10) || 0),
@@ -2871,8 +2896,8 @@ function downloadJSONState() {
   if (!state.simulationResults) return;
   
   const backup = {
-    version: 'V3.53',
-    schemaVersion: 3.6,
+    version: 'V3.54',
+    schemaVersion: 3.7,
     portfolio: state.portfolios.A,
     portfolios: state.portfolios,
     portfolioBEnabled: state.portfolioBEnabled,
@@ -2885,7 +2910,7 @@ function downloadJSONState() {
     historicalCoverage: state.historicalCoverage,
     uiSettings: {
       goalEnabled: elements.goalEnabled?.value || 'yes',
-      goalAmountKrw: Math.max(0, parseFloat(elements.goalAmountKrw?.value) || 0)
+      goalAmountEok: Math.max(0, parseFloat(elements.goalAmountKrw?.value) || 0)
     },
     results: state.simulationResults,
     timestamp: new Date().toISOString()
@@ -2928,7 +2953,7 @@ function applyImportedSettings(settings) {
     [elements.returnHaircut, settings.returnHaircut],
     [elements.volatilityMultiplier, settings.volatilityMultiplier],
     [elements.goalEnabled, settings.goalEnabled || (settings.goalAmountKrw > 0 ? 'yes' : 'no')],
-    [elements.goalAmountKrw, settings.goalAmountKrw || 0],
+    [elements.goalAmountKrw, resolveGoalAmountEok(settings)],
     [elements.retirementEnabled, settings.retirementSettings?.enabled ? 'yes' : 'no'],
     [elements.retirementStartYear, settings.retirementSettings?.startYear],
     [elements.retirementWithdrawalKrw, settings.retirementSettings?.annualWithdrawalKrw],
@@ -2943,6 +2968,7 @@ function applyImportedSettings(settings) {
   });
   handleCashflowTypeChange();
   updateAdvancedOptionState();
+  updateSimulationCountWarning();
 }
 
 function normalizeImportedPortfolio(portfolio) {

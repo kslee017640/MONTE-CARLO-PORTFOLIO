@@ -1,4 +1,4 @@
-/* V3.53: Progressive input states and category color tokens. */
+/* V3.54: Eok-won goal input and high simulation count warning. */
 
 /* Google Fonts Import */
 @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap');
@@ -328,6 +328,12 @@ label {
   color: var(--color-text-muted);
   font-size: 0.76rem;
   line-height: 1.45;
+}
+
+.field-warning {
+  padding-left: 0.55rem;
+  border-left: 2px solid var(--category-risk);
+  color: var(--color-text-primary);
 }
 
 .input-container {

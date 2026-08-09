@@ -11,7 +11,7 @@ self.onmessage = function(e) {
   const data = e.data || {};
   const {
     model = 'statistical',
-    numPaths = 1000,
+    numPaths = 10000,
     years = 15,
     initialAmount = 10000,
     allocations = [],

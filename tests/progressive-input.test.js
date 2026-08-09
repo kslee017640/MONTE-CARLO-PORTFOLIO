@@ -1,4 +1,4 @@
-// V3.53 behavior checks for progressive setting groups.
+// V3.54 behavior checks for progressive setting groups and eok-won goal conversion.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -73,7 +73,7 @@ const advancedContext = {
     cashflowType: { value: 'none' },
     cashflowCurrency: { value: 'KRW' },
     goalEnabled: { value: 'no' },
-    goalAmountKrw: { value: '1000000000' },
+    goalAmountKrw: { value: '10' },
     retirementEnabled: { value: 'no' },
     retirementStartYear: { value: '10' },
     retirementWithdrawalKrw: { value: '60000000' },
@@ -83,7 +83,7 @@ const advancedContext = {
   }
 };
 vm.createContext(advancedContext);
-vm.runInContext(`${extractFunction('buildAdvancedSettings')}; this.buildAdvancedSettings = buildAdvancedSettings;`, advancedContext);
+vm.runInContext(`const KRW_PER_EOK = 100000000; ${extractFunction('goalEokToKrw')}; ${extractFunction('buildAdvancedSettings')}; this.buildAdvancedSettings = buildAdvancedSettings;`, advancedContext);
 const disabledSettings = advancedContext.buildAdvancedSettings();
 assert.equal(disabledSettings.cashflowCurrency, 'USD', 'disabled cashflow currency must not affect calculations');
 assert.equal(disabledSettings.goalAmountKrw, 0, 'disabled goal amount must not affect calculations');

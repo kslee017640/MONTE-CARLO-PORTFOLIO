@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- V3.53: Progressive input states and category-based visual grouping. -->
+<!-- V3.54: Eok-won goal input, higher simulation defaults and logarithmic chart default. -->
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Monte Carlo">
   <!-- Tailwind is avoided as per guidelines; custom stylesheet used -->
-  <link rel="stylesheet" href="styles.css?v=3.53.0">
+  <link rel="stylesheet" href="styles.css?v=3.54.0">
   <script>
     if (location.protocol !== 'file:') {
       document.write('<link rel="manifest" href="manifest.webmanifest">');
@@ -50,7 +50,7 @@
         <h1>Monte Carlo Portfolio Simulator</h1>
         <p>과거 데이터 기반 자산별 모수 추출 및 상관관계 반영 다차원 가격 예측 시뮬레이션</p>
         <div class="app-meta">
-          <span>V3.53</span>
+          <span>V3.54</span>
           <span>Designed by KS with Codex</span>
         </div>
       </div>
@@ -256,8 +256,8 @@
               </div>
               <div id="helpGoalAmount" class="help-text">종료 시점과 기간 중 한 번이라도 이 원화 목표에 도달할 확률을 명목·실질 기준으로 각각 계산합니다.</div>
               <div class="input-container input-with-suffix">
-                <input type="number" id="goalAmountKrw" value="1000000000" min="0" step="10000000" data-dependent-control>
-                <span class="suffix">원</span>
+                <input type="number" id="goalAmountKrw" value="10" min="0" step="0.1" data-dependent-control>
+                <span class="suffix">억원</span>
               </div>
             </div>
           </section>
@@ -378,12 +378,13 @@
             <div class="form-group">
               <label for="simRunsCount">시뮬레이션 횟수</label>
               <select id="simRunsCount">
-                <option value="500">500회</option>
-                <option value="1000" selected>1000회 (기본)</option>
-                <option value="2000">2000회</option>
-                <option value="5000">5000회</option>
-                <option value="10000">10000회</option>
+                <option value="1000">1,000회</option>
+                <option value="5000">5,000회</option>
+                <option value="10000" selected>10,000회 (기본)</option>
+                <option value="50000">50,000회</option>
+                <option value="100000">100,000회 (최대)</option>
               </select>
+              <p id="simulationCountWarning" class="field-hint field-warning" hidden>100,000회는 모바일에서 계산시간이 길어질 수 있습니다. 실행 중에는 페이지를 닫지 마세요.</p>
             </div>
             <div class="form-group">
               <div class="label-with-help">
@@ -679,7 +680,7 @@
               <!-- Log / Inflation Toggles -->
               <div class="chart-controls">
                 <label class="checkbox-label">
-                  <input type="checkbox" id="chkLogScale"> 로그 스케일 적용 (Logarithmic scale)
+                  <input type="checkbox" id="chkLogScale" checked> 로그 스케일 적용 (Logarithmic scale)
                 </label>
                 <label class="checkbox-label">
                   <input type="checkbox" id="chkInflationAdjusted" checked> 실질 가치 보기 (Inflation adjusted)
@@ -794,7 +795,7 @@
   </div>
 
   <!-- Javascript Logic -->
-  <script src="help-content.js?v=3.53.0"></script>
-  <script src="app.js?v=3.53.0"></script>
+  <script src="help-content.js?v=3.54.0"></script>
+  <script src="app.js?v=3.54.0"></script>
 </body>
 </html>
