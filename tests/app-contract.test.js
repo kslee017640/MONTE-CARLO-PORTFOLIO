@@ -1,4 +1,4 @@
-// V3.54 static contracts for goal units, simulation counts and deployment metadata.
+// V3.57 static contracts for official exchange-rate loading and deployment metadata.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -11,6 +11,12 @@ const worker = fs.readFileSync(path.join(root, 'simulation-worker.js'), 'utf8');
 
 function matches(source, pattern, group = 1) {
   return [...source.matchAll(pattern)].map(match => match[group]);
+}
+
+function helpText(id) {
+  const match = html.match(new RegExp(`id="${id}" class="help-text">([\\s\\S]*?)<\\/div>`));
+  assert.ok(match, `missing inline help: ${id}`);
+  return match[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 const htmlIds = matches(html, /\sid=["']([^"']+)["']/g);
@@ -33,10 +39,17 @@ const legacyHelpTargets = matches(html, /data-help-target=["']([^"']+)["']/g);
 const missingHelpTargets = legacyHelpTargets.filter(id => !htmlIds.includes(id));
 assert.deepEqual(missingHelpTargets, [], `missing legacy help targets: ${missingHelpTargets.join(', ')}`);
 
-assert.match(html, /<span>V3\.54<\/span>/, 'visible version must be V3.54');
-assert.match(html, /styles\.css\?v=3\.54\.0/, 'stylesheet cache key must be V3.54.0');
-assert.match(html, /app\.js\?v=3\.54\.0/, 'app cache key must be V3.54.0');
-assert.match(app, /version:\s*'V3\.54'/, 'JSON backup version must be V3.54');
+assert.match(html, /<span>V3\.57<\/span>/, 'visible version must be V3.57');
+assert.match(html, /styles\.css\?v=3\.57\.0/, 'stylesheet cache key must be V3.57.0');
+assert.match(html, /app\.js\?v=3\.57\.0/, 'app cache key must be V3.57.0');
+assert.match(app, /version:\s*'V3\.57'/, 'JSON backup version must be V3.57');
+for (const id of ['btnRefreshExchangeRate', 'usdKrwRateStatus']) {
+  assert.ok(htmlIds.includes(id), `missing exchange-rate DOM id: ${id}`);
+}
+assert.match(app, /https:\/\/api\.frankfurter\.dev\/v1\/latest\?base=USD&symbols=KRW/, 'official exchange-rate endpoint required');
+assert.match(app, /usdKrwRateManuallyEdited:\s*false/, 'manual exchange-rate protection flag required');
+assert.match(app, /state\.usdKrwRateManuallyEdited\s*=\s*true/, 'manual exchange-rate edits must be recorded');
+assert.match(app, /Number\.isFinite\(Number\(importedSettings\.usdKrwRate\)\)/, 'JSON exchange rate must be protected before import');
 assert.match(html, /id="goalAmountKrw"[^>]*value="10"[^>]*step="0\.1"/, 'goal amount must use 0.1 eok steps');
 assert.match(html, /<span class="suffix">억원<\/span>/, 'goal amount suffix must be eok');
 assert.match(html, /<option value="10000" selected>10,000회 \(기본\)<\/option>/, '10,000 paths must be default');
@@ -86,7 +99,31 @@ for (const id of [
   assert.ok(mappedHelpControls.includes(id), `missing control help mapping: ${id}`);
 }
 
-assert.match(html, /help-content\.js\?v=3\.54\.0/, 'help registry must load before app.js');
+assert.match(html, /help-content\.js\?v=3\.57\.0/, 'help registry must load before app.js');
+
+const modelHelp = helpText('helpSimulationModel');
+const returnHelp = helpText('helpReturnHaircut');
+const volatilityHelp = helpText('helpVolatilityMultiplier');
+assert.match(modelHelp, /63거래일/, 'Bootstrap inline help needs the block length');
+assert.match(modelHelp, /21거래일/, 'Bootstrap inline help needs the monthly step length');
+assert.match(returnHelp, /100원.*105\.9원/, 'return haircut inline help needs a money example');
+assert.match(returnHelp, /0%.*40%.*70%/, 'return haircut inline help needs level comparisons');
+assert.match(volatilityHelp, /100원.*88\.1원/, 'volatility multiplier inline help needs a money example');
+assert.match(volatilityHelp, /1\.00배.*1\.20배.*1\.50배/, 'volatility inline help needs level comparisons');
+assert.match(`${returnHelp} ${volatilityHelp}`, /60% \/ 1\.50배/, 'inline help needs a strong conservative combination');
+
+for (const className of ['header-actions-primary', 'header-actions-secondary']) {
+  assert.match(html, new RegExp(`class="${className}"`), `missing header row: ${className}`);
+}
+for (const id of [
+  'abComparisonSection', 'abComparisonYAxisChart', 'abComparisonLineChart', 'abComparisonSummary'
+]) {
+  assert.ok(htmlIds.includes(id), `missing A/B comparison DOM id: ${id}`);
+}
+assert.match(app, /const DEFAULT_PORTFOLIO_B\s*=\s*\[/, 'portfolio B preset must exist');
+assert.match(html, /class="ab-comparison-legend"/, 'A/B comparison needs a fixed mobile legend');
+assert.match(app, /legend:\s*\{\s*display:\s*false\s*\}/, 'scrolling A/B canvas legend must be disabled');
+assert.doesNotMatch(app, /filter:\s*item\s*=>\s*item\.text\.includes\('중앙값'\)/, 'A/B canvas legend must not be centered inside the scroll area');
 
 const metricsMapBlock = app.match(/const metricsMap = \[([\s\S]*?)\n\s*\];/);
 assert.ok(metricsMapBlock, 'metricsMap must exist');

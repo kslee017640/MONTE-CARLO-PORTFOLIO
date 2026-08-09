@@ -1,5 +1,5 @@
 // app.js
-// V3.54: use eok-won goal input, 10,000 default paths and logarithmic charts by default.
+// V3.57: automatically load and cache the latest official USD/KRW reference rate.
 
 // Default portfolio assets & weights requested by the user
 const DEFAULT_PORTFOLIO = [
@@ -15,10 +15,25 @@ const DEFAULT_PORTFOLIO = [
   { ticker: 'SCHD', name: 'Schwab US Dividend Equity ETF', allocation: 15, expenseRatio: 0.06 }
 ];
 
+const DEFAULT_PORTFOLIO_B = [
+  { ticker: 'TQQQ', name: 'ProShares UltraPro QQQ (3x)', allocation: 50, expenseRatio: 0.82 },
+  { ticker: 'SOXL', name: 'Direxion Daily Semiconductor Bull 3x', allocation: 30, expenseRatio: 0.75 },
+  { ticker: 'BTC-USD', name: 'Bitcoin USD', allocation: 10, expenseRatio: 0 },
+  { ticker: 'SCHD', name: 'Schwab US Dividend Equity ETF', allocation: 10, expenseRatio: 0.06 }
+];
+
+function getDefaultPortfolio(portfolioId) {
+  const preset = portfolioId === 'B' ? DEFAULT_PORTFOLIO_B : DEFAULT_PORTFOLIO;
+  return preset.map(asset => ({ ...asset }));
+}
+
 const DEFAULT_USD_KRW_RATE = 1520;
 const KRW_PER_EOK = 100000000;
 const HISTORICAL_CACHE_PREFIX = 'ks-mc-history';
 const HISTORICAL_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const OFFICIAL_EXCHANGE_RATE_URL = 'https://api.frankfurter.dev/v1/latest?base=USD&symbols=KRW';
+const EXCHANGE_RATE_CACHE_KEY = 'ks-mc-usd-krw-rate';
+const EXCHANGE_RATE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const HELP_ENTRIES = Array.isArray(window.HELP_CONTENT) ? window.HELP_CONTENT : [];
 const CONTROL_HELP_KEYS = Object.freeze({
   historicalPeriod: 'historicalPeriod',
@@ -63,8 +78,8 @@ const LEGACY_HELP_KEYS = Object.freeze({
 // App State
 let state = {
   portfolios: {
-    A: DEFAULT_PORTFOLIO.map(asset => ({ ...asset })),
-    B: DEFAULT_PORTFOLIO.map(asset => ({ ...asset }))
+    A: getDefaultPortfolio('A'),
+    B: getDefaultPortfolio('B')
   },
   portfolio: null,
   activePortfolioId: 'A',
@@ -81,6 +96,7 @@ let state = {
   historicalGrossReturnRows: [], // fee-restored returns; per-ticker fees are deducted once inside simulations
   simulationResults: null,
   manualModeActive: false,
+  usdKrwRateManuallyEdited: false,
   worker: null
 };
 state.portfolio = state.portfolios.A;
@@ -89,6 +105,8 @@ state.portfolio = state.portfolios.A;
 let allocationPieChart = null;
 let projectionLineChart = null;
 let projectionYAxisChart = null;
+let abComparisonLineChart = null;
+let abComparisonYAxisChart = null;
 
 // DOM Elements
 const elements = {
@@ -111,6 +129,8 @@ const elements = {
   simulationModel: document.getElementById('simulationModel'),
   simulationSeed: document.getElementById('simulationSeed'),
   usdKrwRate: document.getElementById('usdKrwRate'),
+  btnRefreshExchangeRate: document.getElementById('btnRefreshExchangeRate'),
+  usdKrwRateStatus: document.getElementById('usdKrwRateStatus'),
   cashflowSettings: document.getElementById('cashflowSettings'),
   stressMode: document.getElementById('stressMode'),
   stressSettings: document.getElementById('stressSettings'),
@@ -179,6 +199,10 @@ const elements = {
   resultsDescriptionText: document.getElementById('resultsDescriptionText'),
   comparisonSummary: document.getElementById('comparisonSummary'),
   portfolioResultTabs: document.getElementById('portfolioResultTabs'),
+  abComparisonSection: document.getElementById('abComparisonSection'),
+  abComparisonYAxisChart: document.getElementById('abComparisonYAxisChart'),
+  abComparisonLineChart: document.getElementById('abComparisonLineChart'),
+  abComparisonSummary: document.getElementById('abComparisonSummary'),
   
   chkLogScale: document.getElementById('chkLogScale'),
   chkInflationAdjusted: document.getElementById('chkInflationAdjusted'),
@@ -255,14 +279,19 @@ window.addEventListener('DOMContentLoaded', () => {
   elements.btnCancelManual.addEventListener('click', toggleManualEditor);
   elements.btnApplyManual.addEventListener('click', applyManualParams);
   
-  elements.chkLogScale.addEventListener('change', updateProjectionChart);
-  elements.chkInflationAdjusted.addEventListener('change', updateProjectionChart);
+  elements.chkLogScale.addEventListener('change', updateResultCharts);
+  elements.chkInflationAdjusted.addEventListener('change', updateResultCharts);
   elements.portfolioResultTabs?.addEventListener('click', handleResultPortfolioTab);
   
   elements.btnDownloadCSV.addEventListener('click', downloadCSV);
   elements.btnDownloadJSON.addEventListener('click', downloadJSONState);
   elements.btnImportJSON?.addEventListener('click', () => elements.inputImportJSON?.click());
   elements.inputImportJSON?.addEventListener('change', importJSONState);
+  elements.usdKrwRate?.addEventListener('input', () => {
+    state.usdKrwRateManuallyEdited = true;
+    setExchangeRateStatus('직접 입력한 환율을 사용합니다.', 'manual');
+  });
+  elements.btnRefreshExchangeRate?.addEventListener('click', () => refreshOfficialExchangeRate({ force: true }));
   [elements.initialAmount, elements.cashflowType, elements.cashflowAmount, elements.cashflowFreq,
     elements.inflationAdjusted, elements.inflationRate, elements.simulationPeriod,
     elements.riskFreeRate, elements.percentileIntervals, elements.simRunsCount,
@@ -291,6 +320,7 @@ window.addEventListener('DOMContentLoaded', () => {
   updateSimulationCountWarning();
   applyTheme(getSavedTheme());
   initAllocationPieChart();
+  initializeOfficialExchangeRate();
 
   if (location.protocol === 'file:') {
     elements.statusDot.className = 'status-dot error';
@@ -325,7 +355,7 @@ function applyTheme(theme) {
     elements.themeColorMeta.setAttribute('content', normalized === 'light' ? '#f8fbff' : '#070913');
   }
   if (allocationPieChart) allocationPieChart.update();
-  if (state.simulationResults) updateProjectionChart();
+  if (state.simulationResults) updateResultCharts();
 }
 
 function toggleTheme() {
@@ -558,7 +588,7 @@ function resetPortfolio() {
 
 // Load default portfolio
 function loadDefaults() {
-  state.portfolios[state.activePortfolioId] = DEFAULT_PORTFOLIO.map(asset => ({ ...asset }));
+  state.portfolios[state.activePortfolioId] = getDefaultPortfolio(state.activePortfolioId);
   state.portfolio = state.portfolios[state.activePortfolioId];
   renderTickers();
   updateCrashTickerOptions();
@@ -616,11 +646,15 @@ function resetCalibrationState() {
     projectionYAxisChart.destroy();
     projectionYAxisChart = null;
   }
+  destroyAbComparisonCharts();
+  if (elements.abComparisonSection) elements.abComparisonSection.hidden = true;
 }
 
 function invalidateSimulationResults() {
   if (!state.simulationResults) return;
   state.simulationResults = null;
+  destroyAbComparisonCharts();
+  if (elements.abComparisonSection) elements.abComparisonSection.hidden = true;
   elements.sectionResults.style.opacity = '0.5';
   elements.sectionResults.style.pointerEvents = 'none';
   elements.statusText.innerText = '2단계 입력값이 변경되었습니다. 시뮬레이션을 다시 실행해주세요.';
@@ -960,6 +994,109 @@ function fetchWithTimeout(url, timeoutMs = 12000) {
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   return fetch(url, { signal: controller.signal })
     .finally(() => clearTimeout(timeoutId));
+}
+
+function normalizeLatestExchangeRate(payload) {
+  const rawRate = payload?.rates?.KRW;
+  const date = payload?.date;
+  if (!Number.isFinite(rawRate) || rawRate < 500 || rawRate > 5000 ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) {
+    throw new Error('공식 환율 응답 형식이 올바르지 않습니다.');
+  }
+  return { rate: Math.round(rawRate), date };
+}
+
+function isFreshExchangeRateCache(cache, nowMs = Date.now()) {
+  return Boolean(cache &&
+    Number.isFinite(cache.rate) && cache.rate >= 500 && cache.rate <= 5000 &&
+    /^\d{4}-\d{2}-\d{2}$/.test(cache.date || '') &&
+    Number.isFinite(cache.fetchedAt) && nowMs >= cache.fetchedAt &&
+    nowMs - cache.fetchedAt < EXCHANGE_RATE_CACHE_TTL_MS);
+}
+
+function readExchangeRateCache() {
+  try {
+    return JSON.parse(localStorage.getItem(EXCHANGE_RATE_CACHE_KEY) || 'null');
+  } catch (error) {
+    return null;
+  }
+}
+
+function saveExchangeRateCache(data) {
+  try {
+    localStorage.setItem(EXCHANGE_RATE_CACHE_KEY, JSON.stringify({ ...data, fetchedAt: Date.now() }));
+  } catch (error) {
+    console.warn(`Exchange-rate cache could not be saved: ${error.message}`);
+  }
+}
+
+function setExchangeRateStatus(message, status = '') {
+  if (!elements.usdKrwRateStatus) return;
+  elements.usdKrwRateStatus.textContent = message;
+  elements.usdKrwRateStatus.dataset.state = status;
+}
+
+function applyOfficialExchangeRate(data, { force = false, requestValue, source = 'network' } = {}) {
+  if (!elements.usdKrwRate) return false;
+  const currentValue = elements.usdKrwRate.value;
+  if (!force && (state.usdKrwRateManuallyEdited ||
+      (requestValue !== undefined && currentValue !== requestValue))) return false;
+
+  const previousRate = Number(currentValue);
+  elements.usdKrwRate.value = String(data.rate);
+  state.usdKrwRateManuallyEdited = false;
+  const formattedRate = data.rate.toLocaleString('ko-KR');
+  setExchangeRateStatus(
+    source === 'cache'
+      ? `${data.date} 기준 · 저장된 공식 기준환율 · 1 USD = ${formattedRate}원`
+      : `${data.date} 기준 · 공식 기준환율 · 1 USD = ${formattedRate}원`,
+    source === 'cache' ? 'cache' : 'success'
+  );
+  if (previousRate !== data.rate) invalidateSimulationResults();
+  return true;
+}
+
+async function refreshOfficialExchangeRate({ force = false } = {}) {
+  if (!elements.usdKrwRate) return;
+  const requestValue = elements.usdKrwRate.value;
+  if (elements.btnRefreshExchangeRate) {
+    elements.btnRefreshExchangeRate.disabled = true;
+    elements.btnRefreshExchangeRate.setAttribute('aria-busy', 'true');
+  }
+  if (force || !state.usdKrwRateManuallyEdited) {
+    setExchangeRateStatus('최신 공식 기준환율 확인 중...', 'loading');
+  }
+
+  try {
+    const response = await fetchWithTimeout(OFFICIAL_EXCHANGE_RATE_URL, 8000);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = normalizeLatestExchangeRate(await response.json());
+    saveExchangeRateCache(data);
+    applyOfficialExchangeRate(data, { force, requestValue, source: 'network' });
+  } catch (error) {
+    if (force || (!state.usdKrwRateManuallyEdited && elements.usdKrwRate.value === requestValue)) {
+      const cache = readExchangeRateCache();
+      if (isFreshExchangeRateCache(cache)) {
+        setExchangeRateStatus(`${cache.date} 기준 · 저장된 공식 기준환율 · 최신 확인 실패`, 'cache');
+      } else {
+        setExchangeRateStatus('자동 조회 실패 · 현재 입력값을 유지합니다.', 'error');
+      }
+    }
+    console.warn(`Official exchange rate could not be loaded: ${error.message}`);
+  } finally {
+    if (elements.btnRefreshExchangeRate) {
+      elements.btnRefreshExchangeRate.disabled = false;
+      elements.btnRefreshExchangeRate.removeAttribute('aria-busy');
+    }
+  }
+}
+
+function initializeOfficialExchangeRate() {
+  const cache = readExchangeRateCache();
+  if (isFreshExchangeRateCache(cache)) {
+    applyOfficialExchangeRate(cache, { requestValue: elements.usdKrwRate?.value, source: 'cache' });
+  }
+  refreshOfficialExchangeRate();
 }
 
 function getHistoricalCacheKey(ticker, period) {
@@ -2414,7 +2551,7 @@ function displaySimulationResults() {
   renderSummaryTable();
   
   // Update Projection chart
-  updateProjectionChart();
+  updateResultCharts();
   
   // Update final asset probability milestones
   renderProbabilities();
@@ -2521,15 +2658,9 @@ function fmtAxisCompact(val) {
   return `${sign}$${scaled.toFixed(digits).replace(/\.0+$/, '').replace(/(\.\d)0$/, '$1')}${unit.suffix}`;
 }
 function formatKrwShort(krwValue) {
-  const value = Math.round(Math.abs(krwValue));
-  const sign = krwValue < 0 ? '-' : '';
-  const eok = Math.floor(value / 100000000);
-  const cheonman = Math.floor((value % 100000000) / 10000000);
-  if (eok > 0) {
-    return `${sign}₩${eok.toLocaleString('ko-KR')}억${cheonman > 0 ? ` ${cheonman}천만` : ''}`;
-  }
-  const man = Math.round(value / 10000);
-  return `${sign}₩${man.toLocaleString('ko-KR')}만`;
+  const value = Number.isFinite(krwValue) ? krwValue : 0;
+  const sign = value < 0 ? '-' : '';
+  return `${sign}₩${(Math.abs(value) / 100000000).toFixed(1)}억`;
 }
 function fmtNum(val) {
   return val.toFixed(2);
@@ -2664,6 +2795,184 @@ function renderProbabilities() {
       elements.probabilitiesContainer.appendChild(row);
     });
   }
+}
+
+function buildAbComparisonModel(rootResults, inflationAdjusted) {
+  const a = rootResults?.portfolios?.A;
+  const b = rootResults?.portfolios?.B;
+  if (!a || !b) return null;
+
+  const trajectoryKey = inflationAdjusted
+    ? 'percentileTrajectoriesReal'
+    : 'percentileTrajectoriesNominal';
+  const aTrajectories = a[trajectoryKey];
+  const bTrajectories = b[trajectoryKey];
+  if (![aTrajectories, bTrajectories].every(item =>
+    item && [10, 50, 90].every(percentile => Array.isArray(item[percentile])))) {
+    return null;
+  }
+
+  const finalValue = values => values.length > 0 ? values[values.length - 1] : 0;
+  const relativeToB = (delta, bValue) => bValue === 0 ? null : (delta / Math.abs(bValue)) * 100;
+  const finalMedianA = finalValue(aTrajectories[50]);
+  const finalMedianB = finalValue(bTrajectories[50]);
+  const finalP10A = finalValue(aTrajectories[10]);
+  const finalP10B = finalValue(bTrajectories[10]);
+  const finalMedianDelta = finalMedianA - finalMedianB;
+  const finalP10Delta = finalP10A - finalP10B;
+  const medianMddA = a.summaryPercentiles?.maxDrawdownNominal?.[50] || 0;
+  const medianMddB = b.summaryPercentiles?.maxDrawdownNominal?.[50] || 0;
+
+  return {
+    A: { lower: aTrajectories[10], median: aTrajectories[50], upper: aTrajectories[90] },
+    B: { lower: bTrajectories[10], median: bTrajectories[50], upper: bTrajectories[90] },
+    summary: {
+      finalMedianDelta,
+      finalMedianRelativePct: relativeToB(finalMedianDelta, finalMedianB),
+      finalP10Delta,
+      finalP10RelativePct: relativeToB(finalP10Delta, finalP10B),
+      medianMddDeltaPoints: (medianMddA - medianMddB) * 100
+    }
+  };
+}
+
+function destroyAbComparisonCharts() {
+  if (abComparisonLineChart) {
+    abComparisonLineChart.destroy();
+    abComparisonLineChart = null;
+  }
+  if (abComparisonYAxisChart) {
+    abComparisonYAxisChart.destroy();
+    abComparisonYAxisChart = null;
+  }
+}
+
+function updateResultCharts() {
+  updateProjectionChart();
+  updateAbComparisonChart();
+}
+
+function renderAbComparisonSummary(summary) {
+  if (!elements.abComparisonSummary) return;
+  const formatDeltaAmount = value => `${value >= 0 ? '+' : '-'}${fmtCurrWithKrw(Math.abs(value))}`;
+  const formatDeltaPercent = value => Number.isFinite(value)
+    ? `${value >= 0 ? '+' : ''}${value.toFixed(1)}%`
+    : '기준값 없음';
+  const formatPoints = value => `${value >= 0 ? '+' : ''}${value.toFixed(1)}%p`;
+  const amountLead = value => value >= 0 ? 'A 우위' : 'B 우위';
+  const mddLead = summary.medianMddDeltaPoints >= 0 ? 'A의 낙폭이 작음' : 'B의 낙폭이 작음';
+
+  elements.abComparisonSummary.innerHTML = `
+    <div class="ab-comparison-metric">
+      <span>최종 중앙값 A-B</span>
+      <strong>${formatDeltaAmount(summary.finalMedianDelta)}</strong>
+      <small>${amountLead(summary.finalMedianDelta)} · B 대비 ${formatDeltaPercent(summary.finalMedianRelativePct)}</small>
+    </div>
+    <div class="ab-comparison-metric">
+      <span>최종 10백분위 A-B</span>
+      <strong>${formatDeltaAmount(summary.finalP10Delta)}</strong>
+      <small>${amountLead(summary.finalP10Delta)} · B 대비 ${formatDeltaPercent(summary.finalP10RelativePct)}</small>
+    </div>
+    <div class="ab-comparison-metric">
+      <span>중앙 최대낙폭 A-B</span>
+      <strong>${formatPoints(summary.medianMddDeltaPoints)}</strong>
+      <small>${mddLead}</small>
+    </div>
+  `;
+}
+
+function updateAbComparisonChart() {
+  const model = buildAbComparisonModel(
+    state.simulationResults,
+    Boolean(elements.chkInflationAdjusted?.checked)
+  );
+  destroyAbComparisonCharts();
+  if (!elements.abComparisonSection) return;
+  elements.abComparisonSection.hidden = !model;
+  if (!model || typeof Chart === 'undefined') return;
+
+  const logScale = Boolean(elements.chkLogScale?.checked);
+  const inflationAdjusted = Boolean(elements.chkInflationAdjusted?.checked);
+  const clip = values => values.map(value => logScale && value <= 10 ? 10 : value);
+  const labels = model.A.median.map((_, year) => `Year ${year}`);
+  const combined = {
+    10: [...model.A.lower, ...model.B.lower],
+    50: [...model.A.median, ...model.B.median],
+    90: [...model.A.upper, ...model.B.upper]
+  };
+  const yBounds = getProjectionYBounds(combined, [10, 50, 90], logScale);
+  const chartTextColor = getCssVar('--color-text-secondary', '#94a3b8');
+  const chartGridColor = document.documentElement.getAttribute('data-theme') === 'light'
+    ? 'rgba(88, 110, 120, 0.14)'
+    : 'rgba(255, 255, 255, 0.06)';
+  const aColor = '#16876d';
+  const bColor = '#9f3448';
+  const datasets = [
+    { label: 'A 10%', data: clip(model.A.lower), borderColor: 'transparent', backgroundColor: 'transparent', borderWidth: 0, pointRadius: 0, tension: 0.1, fill: false },
+    { label: 'A 90%', data: clip(model.A.upper), borderColor: 'transparent', backgroundColor: 'rgba(22, 135, 109, 0.16)', borderWidth: 0, pointRadius: 0, tension: 0.1, fill: '-1' },
+    { label: 'A 중앙값', data: clip(model.A.median), borderColor: aColor, backgroundColor: aColor, borderWidth: 3, pointRadius: 0, tension: 0.1, fill: false },
+    { label: 'B 10%', data: clip(model.B.lower), borderColor: 'transparent', backgroundColor: 'transparent', borderWidth: 0, pointRadius: 0, tension: 0.1, fill: false },
+    { label: 'B 90%', data: clip(model.B.upper), borderColor: 'transparent', backgroundColor: 'rgba(159, 52, 72, 0.14)', borderWidth: 0, pointRadius: 0, tension: 0.1, fill: '-1' },
+    { label: 'B 중앙값', data: clip(model.B.median), borderColor: bColor, backgroundColor: bColor, borderWidth: 3, pointRadius: 0, tension: 0.1, fill: false }
+  ];
+
+  abComparisonLineChart = new Chart(elements.abComparisonLineChart.getContext('2d'), {
+    type: 'line',
+    data: { labels, datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        y: {
+          type: logScale ? 'logarithmic' : 'linear',
+          min: yBounds.min,
+          max: yBounds.max,
+          grid: { color: chartGridColor },
+          ticks: { display: false }
+        },
+        x: {
+          title: { display: true, text: '경과 년수 (Years)', color: chartTextColor },
+          grid: { display: false },
+          ticks: { color: chartTextColor }
+        }
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: context => ` ${context.dataset.label}: $${Math.round(context.raw).toLocaleString()}`
+          }
+        }
+      }
+    }
+  });
+
+  abComparisonYAxisChart = new Chart(elements.abComparisonYAxisChart.getContext('2d'), {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [{ data: clip(model.A.lower), borderColor: 'transparent', pointRadius: 0 }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      events: [],
+      plugins: { legend: { display: false }, tooltip: { enabled: false } },
+      scales: {
+        y: {
+          type: logScale ? 'logarithmic' : 'linear',
+          min: yBounds.min,
+          max: yBounds.max,
+          grid: { color: chartGridColor },
+          ticks: { color: chartTextColor, callback: value => fmtAxisCompact(value) }
+        },
+        x: { display: false, grid: { display: false } }
+      }
+    }
+  });
+
+  renderAbComparisonSummary(model.summary);
 }
 
 // Update Results Line Chart
@@ -2896,7 +3205,7 @@ function downloadJSONState() {
   if (!state.simulationResults) return;
   
   const backup = {
-    version: 'V3.54',
+    version: 'V3.57',
     schemaVersion: 3.7,
     portfolio: state.portfolios.A,
     portfolios: state.portfolios,
@@ -3006,7 +3315,7 @@ async function importJSONState(event) {
     state.portfolios.A = normalizeImportedPortfolio(importedA);
     state.portfolios.B = Array.isArray(importedB)
       ? normalizeImportedPortfolio(importedB)
-      : DEFAULT_PORTFOLIO.map(asset => ({ ...asset }));
+      : getDefaultPortfolio('B');
     state.portfolioBEnabled = Boolean(backup.portfolioBEnabled && importedB);
     state.activePortfolioId = 'A';
     state.resultPortfolioId = 'A';
@@ -3025,7 +3334,14 @@ async function importJSONState(event) {
     state.simulationResults = backup.results;
 
     renderTickers();
-    applyImportedSettings({ ...backup.results.settings, ...backup.uiSettings });
+    const importedSettings = { ...backup.results.settings, ...backup.uiSettings };
+    if (Number.isFinite(Number(importedSettings.usdKrwRate))) {
+      state.usdKrwRateManuallyEdited = true;
+    }
+    applyImportedSettings(importedSettings);
+    if (state.usdKrwRateManuallyEdited) {
+      setExchangeRateStatus('JSON 백업에 저장된 환율을 사용합니다.', 'manual');
+    }
     updateAllocationTotal();
     updateAllocationPieChart();
     renderParametersTable();
@@ -3043,6 +3359,7 @@ async function importJSONState(event) {
     event.target.value = '';
   }
 }
+
 
 // Modal Candlestick Chart Variables
 let modalLightweightChartInstance = null;

@@ -1,4 +1,4 @@
-/* V3.54: Eok-won goal input and high simulation count warning. */
+/* V3.57: compact official exchange-rate refresh control and status. */
 
 /* Google Fonts Import */
 @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap');
@@ -223,9 +223,43 @@ header {
   display: block;
 }
 
+.help-text > strong,
+.help-text > span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.help-text > strong {
+  margin-bottom: 0.45rem;
+  color: var(--color-text-primary);
+}
+
+.help-text > span + span {
+  margin-top: 0.45rem;
+}
+
+.help-text .help-example {
+  color: var(--color-text-primary);
+}
+
 .header-actions {
   display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.45rem;
+}
+
+.header-actions-primary,
+.header-actions-secondary {
+  display: flex;
+  justify-content: flex-end;
   gap: 0.75rem;
+}
+
+.glossary-open-btn {
+  width: auto;
+  padding: 0.42rem 0.7rem;
+  font-size: 0.75rem;
 }
 
 .theme-toggle-btn {
@@ -386,6 +420,56 @@ select:focus {
 
 .input-with-suffix input {
   padding-right: 2.5rem;
+}
+
+.fx-rate-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 42px;
+  gap: 0.5rem;
+  width: 100%;
+}
+
+.fx-rate-input {
+  min-width: 0;
+}
+
+.fx-refresh-btn {
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.6);
+  color: var(--color-text-primary);
+  font: 700 1.15rem/1 var(--font-primary);
+  cursor: pointer;
+  transition: var(--transition-smooth);
+}
+
+.fx-refresh-btn:hover,
+.fx-refresh-btn:focus-visible {
+  border-color: var(--accent-cyan);
+  box-shadow: 0 0 0 3px var(--accent-cyan-glow);
+  outline: none;
+}
+
+.fx-refresh-btn:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.fx-rate-status {
+  min-height: 2.2em;
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+
+.fx-rate-status[data-state="success"],
+.fx-rate-status[data-state="cache"] {
+  color: var(--color-text-primary);
+}
+
+.fx-rate-status[data-state="error"] {
+  color: var(--color-danger);
 }
 
 /* Toggle Switches */
@@ -948,9 +1032,115 @@ tr:hover td {
 }
 
 #projectionLineChart,
-#projectionYAxisChart {
+#projectionYAxisChart,
+#abComparisonLineChart,
+#abComparisonYAxisChart {
   width: 100% !important;
   height: 100% !important;
+}
+
+.ab-comparison-section {
+  margin: 0 0 2rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border-light);
+}
+
+.ab-comparison-section[hidden] {
+  display: none !important;
+}
+
+.ab-comparison-section .panel-title-row {
+  align-items: flex-start;
+  margin-bottom: 0.75rem;
+}
+
+.ab-comparison-section h3 {
+  margin: 0 0 0.3rem;
+  color: var(--color-text-primary);
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+}
+
+.ab-comparison-section p {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 0.78rem;
+}
+
+.ab-comparison-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 1rem;
+  margin: 0 0 0.65rem;
+  color: var(--color-text-secondary);
+  font-size: 0.72rem;
+}
+
+.ab-comparison-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.ab-legend-swatch {
+  display: inline-block;
+  width: 22px;
+  height: 8px;
+  border-radius: 2px;
+  border-top: 2px solid;
+}
+
+.ab-legend-swatch.portfolio-a {
+  border-color: #16876d;
+  background: rgba(22, 135, 109, 0.22);
+}
+
+.ab-legend-swatch.portfolio-b {
+  border-color: #9f3448;
+  background: rgba(159, 52, 72, 0.2);
+}
+
+.ab-comparison-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-top: 0.85rem;
+}
+
+.ab-comparison-metric {
+  min-width: 0;
+  padding: 0.85rem;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.32);
+}
+
+:root[data-theme="light"] .ab-comparison-metric {
+  background: rgba(248, 246, 239, 0.9);
+  box-shadow: 0 10px 24px -20px rgba(62, 54, 42, 0.55);
+}
+
+.ab-comparison-metric span,
+.ab-comparison-metric small {
+  display: block;
+  color: var(--color-text-secondary);
+}
+
+.ab-comparison-metric span {
+  font-size: 0.75rem;
+}
+
+.ab-comparison-metric strong {
+  display: block;
+  margin: 0.3rem 0;
+  overflow-wrap: anywhere;
+  color: var(--color-text-primary);
+  font-size: 0.95rem;
+}
+
+.ab-comparison-metric small {
+  font-size: 0.7rem;
+  line-height: 1.4;
 }
 
 .allocation-pie-wrapper {
@@ -1714,12 +1904,30 @@ tr:hover td {
 
   .header-actions {
     width: 100%;
+    align-items: stretch;
   }
 
-  .header-actions .btn {
+  .header-actions-primary {
+    width: 100%;
+  }
+
+  .header-actions-primary .btn {
     flex: 1 1 0;
     padding-left: 0.75rem;
     padding-right: 0.75rem;
+  }
+
+  .header-actions-secondary {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .header-actions-secondary .btn {
+    flex: 0 0 auto;
+  }
+
+  .ab-comparison-summary {
+    grid-template-columns: 1fr;
   }
 
   .dashboard-grid,
@@ -2035,7 +2243,8 @@ tr:hover td {
 
 @media (max-width: 768px) {
   .glossary-open-btn {
-    width: 100%;
+    width: auto;
+    max-width: max-content;
   }
 
   .glossary-modal {
