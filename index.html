@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- V3.58: fix long-range daily history and CAGR annualization. -->
+<!-- V3.60: show the last-modified date alongside the app version. -->
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Monte Carlo">
   <!-- Tailwind is avoided as per guidelines; custom stylesheet used -->
-  <link rel="stylesheet" href="styles.css?v=3.58.0">
+  <link rel="stylesheet" href="styles.css?v=3.60.0">
   <script>
     if (location.protocol !== 'file:') {
       document.write('<link rel="manifest" href="manifest.webmanifest">');
@@ -50,7 +50,7 @@
         <h1>Monte Carlo Portfolio Simulator</h1>
         <p>과거 데이터 기반 자산별 모수 추출 및 상관관계 반영 다차원 가격 예측 시뮬레이션</p>
         <div class="app-meta">
-          <span>V3.58</span>
+          <span><span>V3.60</span> · 수정 <time datetime="2026-12-06">2026-12-06</time></span>
           <span>Designed by KS with Codex</span>
         </div>
       </div>
@@ -839,7 +839,7 @@
   </div>
 
   <!-- Javascript Logic -->
-  <script src="help-content.js?v=3.58.0"></script>
-  <script src="app.js?v=3.58.0"></script>
+  <script src="help-content.js?v=3.60.0"></script>
+  <script src="app.js?v=3.60.0"></script>
 </body>
 </html>

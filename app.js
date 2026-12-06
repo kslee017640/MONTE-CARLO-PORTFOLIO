@@ -1,5 +1,6 @@
 // app.js
-// V3.58: preserve daily granularity for 15y/20y/Max history and annualize by calendar dates.
+// V3.60: show the last-modified date in the app header.
+// V3.59: restore historical data lookup on GitHub Pages.
 
 // Default portfolio assets & weights requested by the user
 const DEFAULT_PORTFOLIO = [
@@ -1253,11 +1254,15 @@ function parseStooqCsv(csvText) {
   return rawRows;
 }
 
+function canUseMarketDataFunction() {
+  return ['http:', 'https:'].includes(location.protocol) && !location.hostname.endsWith('.github.io');
+}
+
 async function fetchTickerHistoricalDataFromStooq(ticker, period, requestedYears) {
   const stooqSymbol = getStooqSymbol(ticker);
   const targetUrl = `https://stooq.com/q/d/l/?s=${encodeURIComponent(stooqSymbol)}&i=d`;
   const loaders = [
-    () => `/api/market-data?provider=stooq&ticker=${encodeURIComponent(ticker)}`,
+    ...(canUseMarketDataFunction() ? [() => `/api/market-data?provider=stooq&ticker=${encodeURIComponent(ticker)}`] : []),
     url => url,
     url => `https://corsproxy.io/?${encodeURIComponent(url)}`,
     url => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`
@@ -1329,7 +1334,8 @@ async function fetchTickerHistoricalData(ticker, period) {
   
   const yahooRequest = buildYahooChartRequest(apiTicker, period);
   const proxies = [
-    () => yahooRequest.proxyUrl,
+    ...(canUseMarketDataFunction() ? [() => yahooRequest.proxyUrl] : []),
+    url => `https://proxy.cors.dev/${url}`,
     url => `https://corsproxy.io/?${encodeURIComponent(url)}`,
     url => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`
   ];
@@ -1403,7 +1409,7 @@ async function fetchTickerHistoricalData(ticker, period) {
     }
     const yahooMessage = lastError?.name === 'AbortError' ? '요청 시간 초과' : (lastError?.message || 'Unknown network error');
     const fallbackMessage = fallbackError?.name === 'AbortError' ? '요청 시간 초과' : (fallbackError?.message || 'Unknown fallback error');
-    throw new Error(`Yahoo 실패: ${yahooMessage} / Stooq 실패: ${fallbackMessage} / 캐시 없음`);
+    throw new Error(`${ticker} · Yahoo 실패: ${yahooMessage} / Stooq 실패: ${fallbackMessage} / 캐시 없음`);
   }
 }
 
@@ -1433,7 +1439,9 @@ async function calibrateParameters() {
   elements.statusDot.className = 'status-dot loading';
   elements.statusText.innerText = '야후 파이낸스 데이터 로딩 중...';
   elements.btnCalibrate.disabled = true;
-  
+  elements.btnRunSimulation.disabled = true;
+  let phase = '데이터 수집';
+
   try {
     const fetchedResults = [];
     for (let i = 0; i < calibrationPortfolio.length; i++) {
@@ -1471,6 +1479,7 @@ async function calibrateParameters() {
       state.historicalCoverage[res.ticker] = res.coverage;
     });
     
+    phase = '상수값 계산 및 보정';
     // Align price dates across all assets (Common Period)
     alignDatesAndPrices();
     
@@ -1499,17 +1508,17 @@ async function calibrateParameters() {
     renderTickers(); // update names in ticker list
     updateAllocationPieChart();
     
-    showLoading(false);
   } catch (error) {
     console.error(error);
-    showLoading(false);
+    elements.btnRunSimulation.disabled = true;
     elements.statusDot.className = 'status-dot error';
-    elements.statusText.innerText = `데이터 수집 실패: ${error.message}. 오른쪽 [수동] 입력창을 켜서 값을 직접 지정하거나 다시 시도해보세요.`;
+    elements.statusText.innerText = `${phase} 실패: ${error.message}. 다시 시도하거나 '값 직접 수정 (수동)'으로 입력해 주세요.`;
     
     // Automatically toggle manual mode on fail
     state.manualModeActive = false;
     toggleManualEditor();
   } finally {
+    showLoading(false);
     elements.btnCalibrate.disabled = false;
   }
 }
@@ -3272,7 +3281,7 @@ function downloadJSONState() {
   if (!state.simulationResults) return;
   
   const backup = {
-    version: 'V3.58',
+    version: 'V3.60',
     schemaVersion: 3.7,
     portfolio: state.portfolios.A,
     portfolios: state.portfolios,

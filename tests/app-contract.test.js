@@ -1,4 +1,4 @@
-// V3.58 static contracts for long-range daily history and deployment metadata.
+// V3.60 static contracts for historical data and release metadata.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -40,10 +40,11 @@ const legacyHelpTargets = matches(html, /data-help-target=["']([^"']+)["']/g);
 const missingHelpTargets = legacyHelpTargets.filter(id => !htmlIds.includes(id));
 assert.deepEqual(missingHelpTargets, [], `missing legacy help targets: ${missingHelpTargets.join(', ')}`);
 
-assert.match(html, /<span>V3\.58<\/span>/, 'visible version must be V3.58');
-assert.match(html, /styles\.css\?v=3\.58\.0/, 'stylesheet cache key must be V3.58.0');
-assert.match(html, /app\.js\?v=3\.58\.0/, 'app cache key must be V3.58.0');
-assert.match(app, /version:\s*'V3\.58'/, 'JSON backup version must be V3.58');
+assert.match(html, /<span>V3\.60<\/span>\s*· 수정 <time datetime="(\d{4}-\d{2}-\d{2})">\1<\/time>/,
+  'the visible version must include its matching modification date');
+assert.match(html, /styles\.css\?v=3\.60\.0/, 'stylesheet cache key must be V3.60.0');
+assert.match(html, /app\.js\?v=3\.60\.0/, 'app cache key must be V3.60.0');
+assert.match(app, /version:\s*'V3\.60'/, 'JSON backup version must be V3.60');
 assert.match(app, /HISTORICAL_CACHE_PREFIX\s*=\s*'ks-mc-history-v3\.58'/, 'old sparse long-range caches must be invalidated');
 assert.doesNotMatch(app, /requestedYears\s*&&\s*requestedYears\s*>\s*10\s*\?\s*'max'/, 'long ranges must not be converted to range=max');
 assert.match(app, /buildYahooChartRequest\(apiTicker, period\)/, 'Yahoo request builder must handle long daily ranges');
@@ -107,7 +108,7 @@ for (const id of [
   assert.ok(mappedHelpControls.includes(id), `missing control help mapping: ${id}`);
 }
 
-assert.match(html, /help-content\.js\?v=3\.58\.0/, 'help registry must load before app.js');
+assert.match(html, /help-content\.js\?v=3\.60\.0/, 'help registry must load before app.js');
 
 const modelHelp = helpText('helpSimulationModel');
 const returnHelp = helpText('helpReturnHaircut');
