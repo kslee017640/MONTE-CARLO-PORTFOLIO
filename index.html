@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- V3.60: show the last-modified date alongside the app version. -->
+<!-- V3.61: improve calibration inputs and simulation statistics. -->
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
@@ -17,7 +17,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Monte Carlo">
   <!-- Tailwind is avoided as per guidelines; custom stylesheet used -->
-  <link rel="stylesheet" href="styles.css?v=3.60.0">
+  <link rel="stylesheet" href="styles.css?v=3.61.0">
   <script>
     if (location.protocol !== 'file:') {
       document.write('<link rel="manifest" href="manifest.webmanifest">');
@@ -50,7 +50,7 @@
         <h1>Monte Carlo Portfolio Simulator</h1>
         <p>과거 데이터 기반 자산별 모수 추출 및 상관관계 반영 다차원 가격 예측 시뮬레이션</p>
         <div class="app-meta">
-          <span><span>V3.60</span> · 수정 <time datetime="2026-12-06">2026-12-06</time></span>
+          <span><span>V3.61</span> · 수정 <time datetime="2026-12-06">2026-12-06</time></span>
           <span>Designed by KS with Codex</span>
         </div>
       </div>
@@ -571,7 +571,7 @@
                     <th>종목명 / 정보</th>
                     <th style="text-align: right;">CAGR (보수 차감 후)</th>
                     <th style="text-align: right;">변동성 (연)</th>
-                    <th style="text-align: right;">샤프지수</th>
+                    <th style="text-align: right;">샤프지수 <button type="button" class="help-btn" data-help-key="sharpe" aria-label="샤프지수 설명">?</button></th>
                     <th style="text-align: right;">비중</th>
                   </tr>
                 </thead>
@@ -599,6 +599,7 @@
           <div id="manualDataEditor" class="manual-data-editor">
             <h3 style="font-size: 1rem; font-family: var(--font-display); font-weight: 700; margin-bottom: 1rem; color: var(--accent-cyan);">
               몬테카를로 입력 모수 수동 변경 (Manual Parameters Override)
+              <button type="button" class="help-btn" data-help-key="manualParams" aria-label="수동 모수 설명">?</button>
             </h3>
             <p style="font-size: 0.8rem; color: var(--color-text-secondary); margin-bottom: 1rem;">
               네트워크 오류로 API 조회가 실패했거나, 직접 설정한 가상의 미래 성장률/변동성을 기준으로 몬테카를로 시뮬레이션을 수행하고 싶을 경우 값을 변경한 후 시뮬레이션을 실행하세요.
@@ -786,9 +787,9 @@
               • <strong>소르티노지수 (Sortino Ratio)</strong>: 초과수익을 하락 방향 변동성으로만 나눈 값입니다. 좋은 방향의 변동성보다 손실 위험을 더 중점적으로 보는 지표입니다.<br>
               • <strong>보수 보정</strong>: 과거 수익률이 미래에도 그대로 반복된다고 보지 않기 위해 양의 기대수익은 할인하고, 손실과 변동성은 더 크게 반영합니다. 특히 레버리지 ETF의 장기 복리 과장을 줄이기 위한 장치입니다.<br>
               • <strong>최대 낙폭 (Maximum Drawdown)</strong>: 포트폴리오의 고점 대비 최대 하락 비율을 의미합니다. (현금흐름 제외는 시장 가격 움직임만으로 계산)<br>
-              • <strong>SWR (Safe Withdrawal Rate)</strong>: 시뮬레이션 동안 포트폴리오가 고갈(0)되지 않도록 유지할 수 있는 매년 인출 가능한 실질 비율의 상한선입니다.<br>
-              • <strong>PWR (Perpetual Withdrawal Rate)</strong>: 시뮬레이션 기간이 끝난 시점에도 초기 투자 원금의 구매력을 그대로 유지하면서 영구적으로 인출 가능했던 연간 실질 비율입니다.<br>
-              • <strong>원화 환산</strong>: 최종 자산액의 괄호 안 원화는 표시용 추정치이며 1 USD = 1,520 KRW 기준입니다.
+              • <strong>SWR (Safe Withdrawal Rate)</strong>: 계산 기간 동안 시장 경로가 감당할 수 있었던 첫해 연간 인출률의 상한입니다.<br>
+              • <strong>PWR (원금 보존 인출률)</strong>: 종료 시점에 초기 원금의 구매력을 남겨 두는 조건에서 계산한 인출률입니다.<br>
+              • <strong>원화 환산</strong>: 실행 당시 입력된 환율을 사용합니다.
             </div>
           </div>
 
@@ -839,7 +840,7 @@
   </div>
 
   <!-- Javascript Logic -->
-  <script src="help-content.js?v=3.60.0"></script>
-  <script src="app.js?v=3.60.0"></script>
+  <script src="help-content.js?v=3.61.0"></script>
+  <script src="app.js?v=3.61.0"></script>
 </body>
 </html>

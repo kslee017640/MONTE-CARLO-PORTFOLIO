@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const workerSource = fs.readFileSync(path.join(__dirname, '..', 'simulation-worker.js'), 'utf8');
 
-function runSimulation(overrides = {}) {
+function runSimulation(overrides = {}, inspect) {
   let result;
   const context = {
     console,
@@ -20,6 +20,7 @@ function runSimulation(overrides = {}) {
   };
   vm.createContext(context);
   vm.runInContext(workerSource, context);
+  if (inspect) return inspect(context);
   context.self.onmessage({
     data: {
       model: 'statistical',
@@ -174,6 +175,42 @@ const retirementFailure = runSimulation({
   retirementSettings: { enabled: true, startYear: 0, annualWithdrawalKrw: 24000000, inflationAdjusted: false }
 });
 assert.equal(retirementFailure.retirementSuccessRate, 0, 'depleted retirement paths must fail');
+
+const exactlyDepleted = runSimulation({
+  years: 1, means: [0], volatilities: [0], inflationRate: 0, initialAmount: 12000, usdKrwRate: 1000,
+  retirementSettings: { enabled: true, startYear: 0, annualWithdrawalKrw: 12000000, inflationAdjusted: false }
+});
+assert.equal(exactlyDepleted.retirementSuccessRate, 0, 'an exactly depleted account must fail');
+
+const customPercentiles = runSimulation({ outputPercentiles: [5, 95] });
+assert.equal(customPercentiles.summaryPercentiles.maxDrawdownNominal[50], first.summaryPercentiles.maxDrawdownNominal[50]);
+assert.equal(customPercentiles.percentileTrajectoriesReal[95][3], first.percentileTrajectoriesReal[95][3]);
+
+const bootstrapRows = Array.from({ length: 22 }, () => [0]);
+bootstrapRows[21][0] = 0.1;
+const shortBootstrap = runSimulation({
+  model: 'bootstrap', years: 1, means: [0], volatilities: [0], historicalReturnRows: bootstrapRows
+});
+assert.ok(shortBootstrap.summaryPercentiles.finalBalanceNominal[95] <= 10000 * 1.1 ** 12 + 1e-6,
+  'a short sample must never pad a month by repeating its last day');
+
+runSimulation({}, context => {
+  const factors = [1];
+  const settings = { intervalYears: 2, dropPct: 0.5, impacts: [1] };
+  assert.equal(context.applyRecurringCrash(factors, settings, 11, () => 0), false);
+  assert.equal(context.applyRecurringCrash(factors, settings, 12, () => 0.07), true);
+  assert.equal(context.applyRecurringCrash(factors, settings, 12, () => 0.08), false);
+});
+
+runSimulation({}, context => {
+  const monthlyReturns = Float64Array.from({ length: 12 }, (_, i) => (i % 2 ? -0.1 : 0.1));
+  const store = context.createResultStore(1, 1);
+  const ledger = context.createPathLedger({ allocations: [1] }, 10000, 12, 0);
+  ledger.monthlyReturns = monthlyReturns;
+  context.savePathResult(store, ledger, 0, { years: 1, numMonths: 12, inflationRate: 0, monthlyInflation: 0, rF: 0, riskFreeRate: 0 });
+  assert.equal(store.metrics.sharpe[0], 0, 'zero arithmetic mean implies zero Sharpe');
+  assert.equal(store.metrics.sortino[0], 0, 'zero arithmetic mean implies zero Sortino');
+});
 
 const goalReached = runSimulation({
   years: 1,

@@ -1,4 +1,5 @@
 // app.js
+// V3.61: validate calibration inputs and keep historical and simulated results consistent.
 // V3.60: show the last-modified date in the app header.
 // V3.59: restore historical data lookup on GitHub Pages.
 
@@ -255,6 +256,8 @@ window.addEventListener('DOMContentLoaded', () => {
   elements.enablePortfolioB?.addEventListener('change', handlePortfolioBToggle);
   elements.btnThemeToggle?.addEventListener('click', toggleTheme);
   elements.btnCalibrate.addEventListener('click', calibrateParameters);
+  elements.historicalPeriod?.addEventListener('change', resetCalibrationState);
+  elements.riskFreeRate?.addEventListener('change', renderParametersTable);
   elements.btnRunSimulation.addEventListener('click', runMonteCarlo);
   
   elements.cashflowType.addEventListener('change', handleCashflowTypeChange);
@@ -671,7 +674,7 @@ function getAssetUniverse() {
   const byTicker = new Map();
   getActivePortfolios().forEach(portfolio => {
     portfolio.assets.forEach(asset => {
-      if (!byTicker.has(asset.ticker)) {
+      if (asset.allocation > 0 && !byTicker.has(asset.ticker)) {
         const known = DEFAULT_PORTFOLIO.find(item => item.ticker === asset.ticker);
         byTicker.set(asset.ticker, { ...asset, allocation: 0, expenseRatio: known?.expenseRatio ?? asset.expenseRatio ?? 0 });
       }
@@ -824,6 +827,7 @@ function renderTickers() {
       state.portfolio[index].allocation = val;
       updateAllocationTotal();
       updateAllocationPieChart();
+      updateCrashTickerOptions();
       resetCalibrationState();
     });
 
@@ -1125,7 +1129,10 @@ function loadHistoricalCache(ticker, period) {
     if (!raw) return null;
     const cacheData = JSON.parse(raw);
     if (!cacheData?.data || Date.now() - cacheData.savedAt > HISTORICAL_CACHE_MAX_AGE_MS) return null;
-    if (!hasDailyHistoricalCadence(cacheData.data.dates)) {
+    if (!hasDailyHistoricalCadence(cacheData.data.dates) ||
+        new Set(cacheData.data.dates).size !== cacheData.data.dates.length ||
+        cacheData.data.prices?.length !== cacheData.data.dates.length ||
+        !cacheData.data.prices.every(price => Number.isFinite(price) && price > 0)) {
       localStorage.removeItem(getHistoricalCacheKey(ticker, period));
       console.warn(`Sparse historical cache discarded for ${ticker}.`);
       return null;
@@ -1155,12 +1162,14 @@ function getHistoricalCadence(dates) {
 
 function hasDailyHistoricalCadence(dates) {
   const cadence = getHistoricalCadence(dates);
-  if (!Array.isArray(dates) || dates.length < 2) return false;
-  return cadence.spanYears < 0.5 || cadence.rowsPerYear >= 100;
+  return cadence.rowsPerYear >= 100;
 }
 
 function buildHistoricalResult(ticker, rawRows, requestedYears, shortName) {
-  if (rawRows.length < 2) throw new Error("No valid closing prices found");
+  rawRows = [...new Map(rawRows
+    .filter(row => Number.isFinite(Date.parse(row.date)) && Number.isFinite(row.price) && row.price > 0)
+    .map(row => [row.date, row])).values()];
+  if (rawRows.length < 2) throw new Error(`${ticker}: 유효한 종가가 2개 미만입니다.`);
 
   rawRows.sort((a, b) => a.date.localeCompare(b.date));
   const rawDates = rawRows.map(row => row.date);
@@ -1434,6 +1443,7 @@ async function calibrateParameters() {
   }
   
   const period = elements.historicalPeriod.value;
+  invalidateSimulationResults();
   showLoading(true, "차트 데이터 수집 중...", "각 자산별 실제 과거 종가를 다운로드 중입니다...", true);
   
   elements.statusDot.className = 'status-dot loading';
@@ -1538,6 +1548,9 @@ function alignDatesAndPrices() {
   
   if (commonDates.length < 30) {
     throw new Error('종목 간 공통 거래일이 30일 미만입니다. 분석기간이나 티커 구성을 조정해주세요.');
+  }
+  if (!hasDailyHistoricalCadence(commonDates)) {
+    throw new Error('종목 간 공통 일봉이 너무 성깁니다. 거래일이 비슷한 티커로 다시 추출해주세요.');
   }
   
   state.alignedDates = commonDates;
@@ -1664,21 +1677,22 @@ function calculateStatistics() {
   }
   
   // 3. Store calibrated parameters
-  const riskFreeRateVal = parseFloat(elements.riskFreeRate.value) / 100;
-  
-  getCalibrationPortfolio().forEach(asset => {
+  getCalibrationPortfolio().forEach((asset, index) => {
     const t = asset.ticker;
     const annualVol = stdDevs[t] * Math.sqrt(252);
     const netCagr = cagrVals[t];
     const grossCagr = grossCagrVals[t];
-    const sharpe = annualVol > 0 ? (netCagr - riskFreeRateVal) / annualVol : 0;
+    const dailyReturns = state.historicalReturnRows.map(row => row[index]);
+    const dailyMean = dailyReturns.reduce((sum, value) => sum + value, 0) / dailyReturns.length;
+    const dailyVariance = dailyReturns.reduce((sum, value) => sum + (value - dailyMean) ** 2, 0) / (dailyReturns.length - 1);
     
     state.calibratedParams[t] = {
       cagr: grossCagr,
       netCagr,
       expenseRatio: asset.expenseRatio || 0,
       volatility: annualVol,
-      sharpe: sharpe,
+      dailyMean,
+      dailyVolatility: Math.sqrt(dailyVariance),
       startDate: state.alignedDates[0],
       endDate: state.alignedDates[N - 1]
     };
@@ -1842,7 +1856,7 @@ function simulateHistoricalCalibrationPaths(model, years, numPaths = 500, source
   const numAssets = allocations.length;
   const numMonths = Math.max(1, Math.round(years * 12));
   const tradingDaysPerMonth = 21;
-  const bootstrapBlockDays = 63;
+  const bootstrapBlockDays = Math.min(63, Math.floor(sourceRows.length / tradingDaysPerMonth) * tradingDaysPerMonth);
   const random = createSeededRandom(hashSeed(`${elements.simulationSeed?.value || 'KS2026'}:calibration:${model}`));
   const monthlyFeeFactors = getCalibrationPortfolio().map(asset => {
     const rate = Math.max(0, Math.min(0.2, (asset.expenseRatio || 0) / 100));
@@ -1886,7 +1900,7 @@ function simulateHistoricalCalibrationPaths(model, years, numPaths = 500, source
         bootstrapBlockOffset += tradingDaysPerMonth;
         for (let i = 0; i < numAssets; i++) returnFactors[i] = 1;
         for (let d = 0; d < tradingDaysPerMonth; d++) {
-          const row = sourceRows[start + d] || sourceRows[sourceRows.length - 1];
+          const row = sourceRows[start + d];
           for (let i = 0; i < numAssets; i++) {
             returnFactors[i] *= Math.max(0.0001, 1 + (row[i] || 0));
           }
@@ -1914,7 +1928,7 @@ function simulateHistoricalCalibrationPaths(model, years, numPaths = 500, source
       values.push(value);
     }
 
-    const metrics = calculatePathMetrics(values, years, 12);
+    const metrics = calculatePathMetrics(values, numMonths / 12, 12);
     cagrValues.push(metrics.cagr);
     volatilityValues.push(metrics.volatility);
     drawdownValues.push(metrics.maxDrawdown);
@@ -1959,6 +1973,7 @@ function calibrateModelToHistoricalPeriod() {
   if (!actual) return;
 
   const model = elements.simulationModel.value;
+  if (model === 'bootstrap' && trainingGrossRows.length < 21) return;
   const calibrationInputs = buildCalibrationInputs(trainingGrossRows);
   const simulated = simulateHistoricalCalibrationPaths(model, actual.years, 500, trainingGrossRows, calibrationInputs);
   const recommended = recommendConservativeAdjustments(actual, simulated);
@@ -1989,11 +2004,15 @@ function calibrateModelToHistoricalPeriod() {
       <strong>${item.value}</strong>
     </div>
   `).join('');
+  invalidateSimulationResults();
 }
 
 // Render Parameters summary table
 function renderParametersTable() {
+  if (Object.keys(state.calibratedParams).length === 0) return;
   elements.parametersTableBody.innerHTML = '';
+  const riskFree = parseFloat(elements.riskFreeRate.value) / 100;
+  const dailyBenchmark = Math.expm1(Math.log1p(riskFree) / 252);
   
   getCalibrationPortfolio().forEach(asset => {
     const params = state.calibratedParams[asset.ticker];
@@ -2008,7 +2027,13 @@ function renderParametersTable() {
     const displaySymbol = asset.ticker.replace('-USD', '') + (coverage?.insufficient ? '*' : '');
     const cagrFormatted = ((params.netCagr ?? params.cagr) * 100).toFixed(2) + '%';
     const volFormatted = (params.volatility * 100).toFixed(2) + '%';
-    const sharpeFormatted = params.sharpe.toFixed(2);
+    let sharpe = params.sharpe;
+    if (Number.isFinite(params.dailyMean)) {
+      sharpe = params.dailyVolatility > 0 ? (params.dailyMean - dailyBenchmark) * Math.sqrt(252) / params.dailyVolatility : 0;
+    } else if (params.startDate === '수동입력') {
+      sharpe = params.volatility > 0 ? ((params.netCagr ?? params.cagr) - riskFree) / params.volatility : 0;
+    }
+    const sharpeFormatted = formatFinite(sharpe, fmtNum);
     const allocationA = state.portfolios.A.find(item => item.ticker === asset.ticker)?.allocation || 0;
     const allocationB = state.portfolioBEnabled
       ? (state.portfolios.B.find(item => item.ticker === asset.ticker)?.allocation || 0)
@@ -2152,18 +2177,23 @@ function applyManualParams() {
   const cagrInputs = elements.manualInputsContainer.querySelectorAll('.manual-cagr-input');
   const volInputs = elements.manualInputsContainer.querySelectorAll('.manual-vol-input');
   const riskFreeRateVal = parseFloat(elements.riskFreeRate.value) / 100;
+
+  const hasInvalidInput = Array.from(cagrInputs).some((input, index) => {
+    const cagr = parseFloat(input.value);
+    const volatility = parseFloat(volInputs[index]?.value);
+    return !Number.isFinite(cagr) || cagr <= -100 || !Number.isFinite(volatility) || volatility < 0;
+  });
+  if (!cagrInputs.length || hasInvalidInput || !Number.isFinite(riskFreeRateVal) || riskFreeRateVal <= -1) {
+    alert('수동 CAGR은 -100%보다 커야 하며, 변동성은 0% 이상이어야 합니다. 빈칸과 무위험 이자율도 확인해주세요.');
+    return;
+  }
   
   cagrInputs.forEach((input, index) => {
     const ticker = input.getAttribute('data-ticker');
     const customCAGR = parseFloat(input.value) / 100;
     const customVol = parseFloat(volInputs[index].value) / 100;
     
-    if (!state.calibratedParams[ticker]) {
-      state.calibratedParams[ticker] = {
-        startDate: '수동입력',
-        endDate: '수동입력'
-      };
-    }
+    state.calibratedParams[ticker] = { startDate: '수동입력', endDate: '수동입력' };
     
     const asset = getCalibrationPortfolio().find(item => item.ticker === ticker);
     const expenseRate = Math.max(0, Math.min(0.2, (asset?.expenseRatio || 0) / 100));
@@ -2185,12 +2215,14 @@ function applyManualParams() {
     }
   }
   
+  elements.simulationModel.value = 'statistical';
+  invalidateSimulationResults();
   // Re-render parameters UI
   renderParametersTable();
   renderCorrelationHeatmap();
   
   elements.statusDot.className = 'status-dot active';
-  elements.statusText.innerText = '수동 설정 모수가 반영되었습니다. 시뮬레이션을 실행해주세요.';
+  elements.statusText.innerText = '수동 설정 모수가 반영되었습니다. 통계 기반 모델(GBM)로 실행할 수 있습니다.';
   elements.btnRunSimulation.disabled = false;
   
   toggleManualEditor();
@@ -2356,6 +2388,7 @@ function buildSimulationSettings() {
   const advanced = buildAdvancedSettings();
   return {
     years: parseInt(elements.simulationPeriod.value, 10),
+    historicalPeriod: elements.historicalPeriod?.value,
     numPaths: parseInt(elements.simRunsCount.value, 10),
     initialAmount: parseFloat(elements.initialAmount.value),
     cashflowType: elements.cashflowType.value,
@@ -2406,12 +2439,13 @@ function runMonteCarlo() {
   if (!Number.isFinite(years) || years <= 0 || !Number.isFinite(numPaths) || numPaths <= 0 ||
       !Number.isFinite(initialAmountVal) || initialAmountVal <= 0 ||
       !Number.isFinite(inflationRateVal) || inflationRateVal < 0 ||
-      !Number.isFinite(riskFreeRateVal)) {
+      !Number.isFinite(riskFreeRateVal) || riskFreeRateVal <= -1) {
     alert('초기자산, 기간, 횟수, 물가상승률, 무위험 이자율 입력값을 확인해주세요.');
     return;
   }
-  if (settings.retirementSettings.enabled && settings.retirementSettings.startYear >= years) {
-    alert('은퇴 시작 연도는 전체 시뮬레이션 기간보다 짧아야 합니다.');
+  if (settings.retirementSettings.enabled &&
+      (settings.retirementSettings.startYear >= years || settings.retirementSettings.annualWithdrawalKrw <= 0)) {
+    alert('은퇴 시작 연도는 시뮬레이션 기간보다 짧고, 연간 은퇴 인출액은 0원보다 커야 합니다.');
     return;
   }
   if (settings.stressMode === 'historical' && (parseInt(elements.historicalCrisisStartYear?.value, 10) || 1) > years) {
@@ -2429,6 +2463,10 @@ function runMonteCarlo() {
   const universe = getCalibrationPortfolio();
   if (universe.some(asset => !state.calibratedParams[asset.ticker])) {
     alert('포트폴리오가 변경되었습니다. 1단계를 다시 실행해주세요.');
+    return;
+  }
+  if (simulationModelVal === 'bootstrap' && state.historicalGrossReturnRows.length < 21) {
+    alert('Bootstrap에는 최소 21개의 공통 일간 수익률이 필요합니다. 1단계를 다시 실행하거나 GBM을 선택해주세요.');
     return;
   }
   const totalInvestedVal = calculateTotalInvested();
@@ -2463,7 +2501,7 @@ function runMonteCarlo() {
     
     // Scale returns: annual CAGR → annual log return → monthly log drift
     // Math.log(1 + cagr) converts simple return to log return
-    const safeCagr = Math.max(-0.95, params.cagr);
+    const safeCagr = Math.max(-1 + Number.EPSILON, params.cagr);
     const annualLogReturn = Math.log(1 + safeCagr);
     const adjustedAnnualLogReturn = annualLogReturn >= 0
       ? annualLogReturn * (1 - conservativeAdjustments.returnHaircut)
@@ -2495,7 +2533,7 @@ function runMonteCarlo() {
   }
   
   // Spawn Web Worker
-  state.worker = new Worker('simulation-worker.js');
+  state.worker = new Worker('simulation-worker.js?v=3.61.0');
   
   // Send data to worker
   state.worker.postMessage({
@@ -2537,6 +2575,10 @@ function runMonteCarlo() {
     const msg = e.data;
     if (msg.type === 'progress') {
       elements.progressBarFill.style.width = `${msg.progress}%`;
+    } else if (msg.type === 'error') {
+      showLoading(false);
+      elements.statusDot.className = 'status-dot error';
+      elements.statusText.innerText = msg.message;
     } else if (msg.type === 'results') {
       try {
         validateSimulationResults(msg.results);
@@ -2655,7 +2697,7 @@ function renderComparisonSummary(rootResults) {
     ['총투자금', result => result.totalInvested || result.summaryPercentiles?.totalInvested?.[50] || 0, fmtCurrWithKrw, 'totalInvested'],
     ['최종 명목 자산', result => median(result), fmtCurrWithKrw, 'finalBalanceNominal'],
     ['최종 실질 자산', result => result.summaryPercentiles?.finalBalanceReal?.[50] || 0, fmtCurrWithKrw, 'finalBalanceReal'],
-    ['최종 세후 자산', result => result.summaryPercentiles?.finalBalanceAfterTax?.[50] || median(result), fmtCurrWithKrw, 'finalBalanceAfterTax'],
+    ['최종 세후 자산', result => result.summaryPercentiles?.finalBalanceAfterTax?.[50] ?? median(result), fmtCurrWithKrw, 'finalBalanceAfterTax'],
     ['은퇴 성공률', result => result.retirementSuccessRate || 0, value => `${value.toFixed(1)}%`, 'retirementSuccess'],
     ['종료 시점 명목 목표', result => result.goalProbabilities?.terminalNominal || 0, value => `${value.toFixed(1)}%`, 'goalProbability'],
     ['기간 중 명목 목표', result => result.goalProbabilities?.everNominal || 0, value => `${value.toFixed(1)}%`, 'goalProbability'],
@@ -2806,7 +2848,7 @@ function renderSummaryTable() {
     { label: "최대 낙폭 (Maximum Drawdown nominal)", key: "maxDrawdownNominal", helpKey: "maxDrawdownNominal", fmt: fmtPct },
     { label: "최대 낙폭 (MDD excluding Cashflows)", key: "maxDrawdownExCash", helpKey: "maxDrawdownExCash", fmt: fmtPct },
     { label: "안전 은퇴인출률 (Safe Withdrawal Rate SWR)", key: "swr", helpKey: "swr", fmt: fmtPct },
-    { label: "영구 은퇴인출률 (Perpetual Withdrawal SWR)", key: "pwr", helpKey: "pwr", fmt: fmtPct }
+    { label: "원금 보존 인출률 (PWR)", key: "pwr", helpKey: "pwr", fmt: fmtPct }
   ];
   
   elements.summaryTableBody.innerHTML = '';
@@ -3250,7 +3292,7 @@ function downloadCSV() {
     const configured = settings.portfolios?.[portfolioId] || settings.portfolio || [];
     csv += `Portfolio ${portfolioId}\n`;
     csv += 'Ticker Expense Ratios: ' + configured.map(asset => `${asset.ticker} ${asset.expenseRatio || 0}%`).join(' / ') + '\n';
-    csv += `Retirement Success: ${portfolioResult.retirementSuccessRate || 0}%\n`;
+    if (settings.retirementSettings?.enabled) csv += `Retirement Success: ${portfolioResult.retirementSuccessRate ?? 0}%\n`;
     csv += `Goal Probabilities: ${JSON.stringify(portfolioResult.goalProbabilities || {})}\n`;
     csv += 'Metric,' + pList.map(p => `${p}th Percentile`).join(',') + '\n';
     metrics.forEach(metric => {
@@ -3281,7 +3323,7 @@ function downloadJSONState() {
   if (!state.simulationResults) return;
   
   const backup = {
-    version: 'V3.60',
+    version: 'V3.61',
     schemaVersion: 3.7,
     portfolio: state.portfolios.A,
     portfolios: state.portfolios,
@@ -3317,6 +3359,7 @@ function applyImportedSettings(settings) {
   if (!settings) return;
   const values = [
     [elements.initialAmount, settings.initialAmount],
+    [elements.historicalPeriod, settings.historicalPeriod],
     [elements.cashflowType, settings.cashflowType],
     [elements.cashflowAmount, settings.cashflowAmount],
     [elements.cashflowFreq, settings.cashflowFreq],
@@ -3423,7 +3466,7 @@ async function importJSONState(event) {
     renderParametersTable();
     renderCorrelationHeatmap();
     displaySimulationResults();
-    elements.btnRunSimulation.disabled = state.historicalReturnRows.length === 0;
+    elements.btnRunSimulation.disabled = !state.assetUniverse.every(asset => state.calibratedParams[asset.ticker]);
     elements.sectionResults.style.opacity = '1';
     elements.sectionResults.style.pointerEvents = 'all';
     elements.statusDot.className = 'status-dot active';

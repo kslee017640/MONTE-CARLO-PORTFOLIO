@@ -56,6 +56,7 @@ function spacedDates(start, count, stepDays) {
 const monthlyDates = spacedDates('2011-01-01', 180, 30);
 const businessDayLikeDates = spacedDates('2011-01-01', 2500, 1.46);
 assert.equal(context.hasDailyHistoricalCadence(monthlyDates), false);
+assert.equal(context.hasDailyHistoricalCadence(spacedDates('2026-01-01', 5, 30)), false);
 assert.equal(context.hasDailyHistoricalCadence(businessDayLikeDates), true);
 assert.ok(context.getHistoricalCadence(monthlyDates).rowsPerYear < 20);
 assert.ok(context.getHistoricalCadence(businessDayLikeDates).rowsPerYear > 200);
@@ -88,6 +89,14 @@ async function checkGitHubPagesLookup() {
     clearTimeout
   });
   vm.runInContext(source, browser);
+  const clean = browser.buildHistoricalResult('QQQ', [
+    { date: '2026-12-04', price: 0 },
+    { date: '2026-12-03', price: 99 },
+    { date: '2026-12-03', price: 101 },
+    { date: '2026-12-02', price: 100 },
+    { date: 'invalid', price: 200 }
+  ], null, 'QQQ');
+  assert.equal(JSON.stringify(clean.prices), '[100,101]');
   let result;
   try {
     result = await browser.fetchTickerHistoricalData('QQQ', '15y');

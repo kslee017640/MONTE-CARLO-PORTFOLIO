@@ -1,6 +1,7 @@
 // simulation-worker.js
 // V3.50: shared-path A/B simulation with goal, retirement, tax, and crisis scenarios.
 
+// V3.61: correct short Bootstrap blocks, risk ratios and result aggregation.
 const CRISIS_PRESETS = Object.freeze({
   dotcom: [-0.05, -0.09, -0.12, 0.04, -0.08, -0.14, 0.07, -0.11, -0.16, 0.08, -0.10, -0.06, 0.05, -0.08, -0.12, 0.06, -0.07, -0.05],
   gfc: [-0.04, -0.09, -0.12, 0.02, -0.08, -0.17, -0.10, 0.01, -0.07, -0.12, 0.08, 0.11, 0.07, 0.05, 0.04, 0.03, 0.06, 0.04],
@@ -46,15 +47,20 @@ self.onmessage = function(e) {
   const numMonths = Math.max(1, Math.round(years * 12));
   const safeFx = Math.max(0.000001, Number(usdKrwRate) || 1520);
   const monthlyInflation = Math.pow(1 + Math.max(-0.99, inflationRate), 1 / 12) - 1;
-  const rF = riskFreeRate / 12;
+  const rF = Math.expm1(Math.log1p(riskFreeRate) / 12);
   const tradingDaysPerMonth = 21;
-  const bootstrapBlockDays = 63;
-  const useBootstrap = model === 'bootstrap' && historicalReturnRows.length > 0;
+  const bootstrapBlockDays = Math.min(63, Math.floor(historicalReturnRows.length / tradingDaysPerMonth) * tradingDaysPerMonth);
+  const useBootstrap = model === 'bootstrap' && bootstrapBlockDays >= tradingDaysPerMonth;
+  if (model === 'bootstrap' && !useBootstrap) {
+    self.postMessage({ type: 'error', message: 'Bootstrap에는 최소 21개의 공통 일간 수익률이 필요합니다.' });
+    return;
+  }
   const returnHaircut = clamp(conservativeAdjustments.returnHaircut || 0, 0, 0.9);
   const volatilityMultiplier = clamp(conservativeAdjustments.volatilityMultiplier || 1, 0.5, 3);
   const normalizedStress = normalizeStressSettings(stressSettings, crashSettings, years, numAssets);
   const portfolioDefinitions = normalizePortfolioInputs(data, numAssets, allocations, assetExpenseRates);
   const random = createSeededRandom(seed);
+  const cashflowAmountUsd = convertCashflowToUsd(cashflowAmount, cashflowCurrency, safeFx);
 
   const resultStores = {};
   for (const definition of portfolioDefinitions) {
@@ -92,7 +98,7 @@ self.onmessage = function(e) {
       const returnFactors = market.returnFactors;
 
       if (normalizedStress.mode === 'recurring') {
-        if (applyRecurringCrash(returnFactors, normalizedStress, monthsSinceCrash, random)) monthsSinceCrash = 0;
+        if (applyRecurringCrash(returnFactors, normalizedStress, monthsSinceCrash, random)) monthsSinceCrash = 1;
         else monthsSinceCrash++;
       } else if (normalizedStress.mode === 'historical') {
         const crisisReturn = getCrisisBenchmarkReturn(normalizedStress, month);
@@ -103,7 +109,7 @@ self.onmessage = function(e) {
         applyMarketMonth(pathLedgers[definition.id], returnFactors, month, {
           numMonths,
           cashflowType,
-          cashflowAmount: convertCashflowToUsd(cashflowAmount, cashflowCurrency, safeFx),
+          cashflowAmount: cashflowAmountUsd,
           cashflowFreq,
           inflationAdjusted,
           monthlyInflation,
@@ -120,7 +126,7 @@ self.onmessage = function(e) {
         resultStores[definition.id],
         pathLedgers[definition.id],
         pathIdx,
-        { years, numMonths, inflationRate, monthlyInflation, riskFreeRate, rF, taxSettings }
+        { years, numMonths, inflationRate, monthlyInflation, rF, taxSettings }
       );
     }
 
@@ -273,7 +279,7 @@ function generateMarketFactors(context) {
     const start = bootstrapBlockStart + bootstrapBlockOffset;
     bootstrapBlockOffset += tradingDaysPerMonth;
     for (let day = 0; day < tradingDaysPerMonth; day++) {
-      const row = historicalReturnRows[start + day] || historicalReturnRows[historicalReturnRows.length - 1];
+      const row = historicalReturnRows[start + day];
       for (let i = 0; i < numAssets; i++) returnFactors[i] *= Math.max(0.0001, 1 + (row?.[i] || 0));
     }
     for (let i = 0; i < numAssets; i++) {
@@ -307,7 +313,7 @@ function normalizeStressSettings(stressSettings, crashSettings, years, numAssets
 }
 
 function applyRecurringCrash(returnFactors, settings, monthsSinceCrash, random) {
-  const probability = 1 - Math.pow(1 - Math.min(1, 1 / settings.intervalYears), 1 / 12);
+  const probability = 1 / (settings.intervalYears * 12 - 11);
   if (settings.dropPct <= 0 || monthsSinceCrash < 12 || random() >= probability) return false;
   for (let i = 0; i < returnFactors.length; i++) {
     returnFactors[i] *= Math.max(0.0001, 1 - settings.dropPct * settings.impacts[i]);
@@ -406,7 +412,8 @@ function applyMarketMonth(ledger, grossReturnFactors, month, context) {
   } else if (flowType === 'withdraw' && isFlowMonth && flowAmount > 0) {
     const taxRate = context.taxSettings?.enabled ? context.taxSettings.rate : 0;
     const withdrawal = calculateTaxableWithdrawal(ledger.portfolioValue, ledger.costBasis, flowAmount, taxRate);
-    if (withdrawal.netAmount + 1e-8 < flowAmount) ledger.retirementFailed = ledger.retirementFailed || inRetirement;
+    if (inRetirement && (withdrawal.netAmount + 1e-8 < flowAmount ||
+        ledger.portfolioValue - withdrawal.grossSale <= 1e-8)) ledger.retirementFailed = true;
     if (ledger.portfolioValue > 0 && withdrawal.grossSale > 0) {
       const factor = Math.max(0, 1 - withdrawal.grossSale / ledger.portfolioValue);
       for (let i = 0; i < ledger.assetValues.length; i++) ledger.assetValues[i] *= factor;
@@ -472,8 +479,9 @@ function savePathResult(store, ledger, pathIndex, context) {
   metrics.twrrReal[pathIndex] = twrrReal;
   metrics.annualMeanReturn[pathIndex] = meanMonthlyReturn * 12;
   metrics.annualVolatility[pathIndex] = annualVolatility;
-  metrics.sharpe[pathIndex] = annualVolatility > 0 ? (twrrNominal - context.riskFreeRate) / annualVolatility : 0;
-  metrics.sortino[pathIndex] = annualDownside > 0 ? (twrrNominal - context.riskFreeRate) / annualDownside : 0;
+  const annualExcess = (meanMonthlyReturn - context.rF) * 12;
+  metrics.sharpe[pathIndex] = annualVolatility > 0 ? annualExcess / annualVolatility : 0;
+  metrics.sortino[pathIndex] = annualDownside > 0 ? annualExcess / annualDownside : 0;
   metrics.maxDrawdownNominal[pathIndex] = ledger.maxDrawdownNominal;
   metrics.maxDrawdownExCash[pathIndex] = ledger.maxDrawdownExCash;
   metrics.swr[pathIndex] = safeWithdrawalRate;
@@ -490,8 +498,7 @@ function savePathResult(store, ledger, pathIndex, context) {
   if (!ledger.retirementFailed) store.retirementSuccess++;
 }
 
-function getPercentile(values, percentile) {
-  const sorted = Array.from(values).sort((a, b) => a - b);
+function getPercentile(sorted, percentile) {
   const index = (sorted.length - 1) * (percentile / 100);
   const lower = Math.floor(index);
   const upper = Math.ceil(index);
@@ -508,18 +515,23 @@ function finalizePortfolioResults(store, context) {
   for (const percentile of percentilesToTrack) {
     percentileTrajectoriesNominal[percentile] = [];
     percentileTrajectoriesReal[percentile] = [];
-    for (let year = 0; year <= context.years; year++) {
-      const nominal = store.annualBalances[year];
-      percentileTrajectoriesNominal[percentile].push(getPercentile(nominal, percentile));
-      const real = Array.from(nominal, value => value / Math.pow(1 + context.inflationRate, year));
-      percentileTrajectoriesReal[percentile].push(getPercentile(real, percentile));
+  }
+  for (let year = 0; year <= context.years; year++) {
+    const sorted = store.annualBalances[year].slice().sort();
+    const inflationFactor = Math.pow(1 + context.inflationRate, year);
+    for (const percentile of percentilesToTrack) {
+      const nominal = getPercentile(sorted, percentile);
+      percentileTrajectoriesNominal[percentile].push(nominal);
+      percentileTrajectoriesReal[percentile].push(nominal / inflationFactor);
     }
   }
 
   const summaryPercentiles = {};
+  const summaryLevels = [...new Set([...context.outputPercentiles, 50])];
   for (const [metric, values] of Object.entries(store.metrics)) {
     summaryPercentiles[metric] = {};
-    for (const percentile of context.outputPercentiles) summaryPercentiles[metric][percentile] = getPercentile(values, percentile);
+    const sorted = values.slice().sort();
+    for (const percentile of summaryLevels) summaryPercentiles[metric][percentile] = getPercentile(sorted, percentile);
   }
 
   function probabilityAtOrAbove(target) {
